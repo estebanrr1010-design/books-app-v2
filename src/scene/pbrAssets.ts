@@ -1,0 +1,983 @@
+import * as THREE from 'three';
+import { getFoilColors } from '../books/bookUtils';
+import type { BookPageEntry, FoilStyle } from '../db';
+
+// Singleton procedural PBR textures & environment map so zero duplicate canvases leak into VRAM
+
+let cachedPageTextures: {
+  topBottomMap: THREE.CanvasTexture;
+  topBottomBump: THREE.CanvasTexture;
+  foreEdgeMap: THREE.CanvasTexture;
+  foreEdgeBump: THREE.CanvasTexture;
+} | null = null;
+
+export function getSharedPageTextures() {
+  if (cachedPageTextures) return cachedPageTextures;
+
+  // Top / Bottom stacked page edges
+  const tbColor = document.createElement('canvas');
+  tbColor.width = 512;
+  tbColor.height = 512;
+  const ctxTBC = tbColor.getContext('2d')!;
+  ctxTBC.fillStyle = '#faf5ea';
+  ctxTBC.fillRect(0, 0, 512, 512);
+
+  const tbBump = document.createElement('canvas');
+  tbBump.width = 512;
+  tbBump.height = 512;
+  const ctxTBB = tbBump.getContext('2d')!;
+  ctxTBB.fillStyle = '#808080';
+  ctxTBB.fillRect(0, 0, 512, 512);
+
+  for (let x = 0; x < 512; x += 2) {
+    const shade = Math.random() * 0.16 + 0.03;
+    ctxTBC.fillStyle = `rgba(102, 82, 54, ${shade})`;
+    ctxTBC.fillRect(x, 0, 1, 512);
+
+    const bVal = Math.floor(95 + Math.random() * 125);
+    ctxTBB.fillStyle = `rgb(${bVal},${bVal},${bVal})`;
+    ctxTBB.fillRect(x, 0, 1, 512);
+    ctxTBB.fillStyle = 'rgb(45,45,45)';
+    ctxTBB.fillRect(x + 1, 0, 1, 512);
+  }
+  // Subtle gutter shadow near spine edge
+  const gutterGrad = ctxTBC.createLinearGradient(0, 0, 0, 512);
+  gutterGrad.addColorStop(0, 'rgba(60, 45, 28, 0.18)');
+  gutterGrad.addColorStop(0.15, 'rgba(60, 45, 28, 0.0)');
+  gutterGrad.addColorStop(0.85, 'rgba(60, 45, 28, 0.0)');
+  gutterGrad.addColorStop(1, 'rgba(60, 45, 28, 0.12)');
+  ctxTBC.fillStyle = gutterGrad;
+  ctxTBC.fillRect(0, 0, 512, 512);
+
+  const topBottomMap = new THREE.CanvasTexture(tbColor);
+  topBottomMap.wrapS = THREE.RepeatWrapping;
+  topBottomMap.wrapT = THREE.RepeatWrapping;
+  topBottomMap.colorSpace = THREE.SRGBColorSpace;
+
+  const topBottomBump = new THREE.CanvasTexture(tbBump);
+  topBottomBump.wrapS = THREE.RepeatWrapping;
+  topBottomBump.wrapT = THREE.RepeatWrapping;
+
+  // Fore-edge vertical page strata
+  const feColor = document.createElement('canvas');
+  feColor.width = 512;
+  feColor.height = 512;
+  const ctxFEC = feColor.getContext('2d')!;
+  ctxFEC.fillStyle = '#f8f2e4';
+  ctxFEC.fillRect(0, 0, 512, 512);
+
+  const feBump = document.createElement('canvas');
+  feBump.width = 512;
+  feBump.height = 512;
+  const ctxFEB = feBump.getContext('2d')!;
+  ctxFEB.fillStyle = '#808080';
+  ctxFEB.fillRect(0, 0, 512, 512);
+
+  for (let x = 0; x < 512; x += 2) {
+    const shade = Math.random() * 0.16 + 0.03;
+    ctxFEC.fillStyle = `rgba(96, 76, 48, ${shade})`;
+    ctxFEC.fillRect(x, 0, 1, 512);
+
+    const bVal = Math.floor(100 + Math.random() * 120);
+    ctxFEB.fillStyle = `rgb(${bVal},${bVal},${bVal})`;
+    ctxFEB.fillRect(x, 0, 1, 512);
+    ctxFEB.fillStyle = 'rgb(42,42,42)';
+    ctxFEB.fillRect(x + 1, 0, 1, 512);
+  }
+
+  const foreEdgeMap = new THREE.CanvasTexture(feColor);
+  foreEdgeMap.wrapS = THREE.RepeatWrapping;
+  foreEdgeMap.wrapT = THREE.RepeatWrapping;
+  foreEdgeMap.colorSpace = THREE.SRGBColorSpace;
+
+  const foreEdgeBump = new THREE.CanvasTexture(feBump);
+  foreEdgeBump.wrapS = THREE.RepeatWrapping;
+  foreEdgeBump.wrapT = THREE.RepeatWrapping;
+
+  cachedPageTextures = { topBottomMap, topBottomBump, foreEdgeMap, foreEdgeBump };
+  return cachedPageTextures;
+}
+
+let cachedClothBump: THREE.CanvasTexture | null = null;
+export function getSharedClothBumpTexture(): THREE.CanvasTexture {
+  if (cachedClothBump) return cachedClothBump;
+  const size = 256;
+  const cv = document.createElement('canvas');
+  cv.width = size;
+  cv.height = size;
+  const ctx = cv.getContext('2d')!;
+  ctx.fillStyle = '#7c7c7c';
+  ctx.fillRect(0, 0, size, size);
+
+  // Fine linen / buckram bookbinder weave
+  for (let y = 0; y < size; y += 4) {
+    const v = 115 + ((y * 13) % 30);
+    ctx.fillStyle = `rgba(${v}, ${v}, ${v}, 0.55)`;
+    ctx.fillRect(0, y, size, 2);
+  }
+  for (let x = 0; x < size; x += 4) {
+    const v = 140 + ((x * 17) % 35);
+    ctx.fillStyle = `rgba(${v}, ${v}, ${v}, 0.5)`;
+    ctx.fillRect(x, 0, 2, size);
+  }
+  for (let i = 0; i < 1800; i++) {
+    const x = Math.floor(Math.random() * size);
+    const y = Math.floor(Math.random() * size);
+    const b = Math.random() > 0.5 ? 185 : 70;
+    ctx.fillStyle = `rgba(${b},${b},${b},0.22)`;
+    ctx.fillRect(x, y, 2, 2);
+  }
+
+  const tex = new THREE.CanvasTexture(cv);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(5, 7);
+  cachedClothBump = tex;
+  return tex;
+}
+
+let cachedLeatherBump: THREE.CanvasTexture | null = null;
+export function getSharedLeatherBumpTexture(): THREE.CanvasTexture {
+  if (cachedLeatherBump) return cachedLeatherBump;
+  const size = 256;
+  const cv = document.createElement('canvas');
+  cv.width = size;
+  cv.height = size;
+  const ctx = cv.getContext('2d')!;
+  ctx.fillStyle = '#828282';
+  ctx.fillRect(0, 0, size, size);
+
+  // Pebbled Morocco leather grain cells
+  for (let i = 0; i < 950; i++) {
+    const x = Math.random() * size;
+    const y = Math.random() * size;
+    const r = 1.8 + Math.random() * 3.8;
+    const g = ctx.createRadialGradient(x - r * 0.25, y - r * 0.25, 0.2, x, y, r);
+    g.addColorStop(0, 'rgba(215, 215, 215, 0.55)');
+    g.addColorStop(0.7, 'rgba(130, 130, 130, 0.25)');
+    g.addColorStop(1, 'rgba(42, 42, 42, 0.55)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(cv);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(4, 6);
+  cachedLeatherBump = tex;
+  return tex;
+}
+
+let cachedPaperGrainBump: THREE.CanvasTexture | null = null;
+export function getSharedPaperGrainBumpTexture(): THREE.CanvasTexture {
+  if (cachedPaperGrainBump) return cachedPaperGrainBump;
+  const size = 256;
+  const cv = document.createElement('canvas');
+  cv.width = size;
+  cv.height = size;
+  const ctx = cv.getContext('2d')!;
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, size, size);
+
+  for (let i = 0; i < 4200; i++) {
+    const x = Math.random() * size;
+    const y = Math.random() * size;
+    const v = Math.floor(108 + Math.random() * 44);
+    ctx.fillStyle = `rgb(${v},${v},${v})`;
+    ctx.fillRect(x, y, 1.5, 1.5);
+  }
+
+  const tex = new THREE.CanvasTexture(cv);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 4);
+  cachedPaperGrainBump = tex;
+  return tex;
+}
+
+let cachedWoodAssets: {
+  woodMap: THREE.CanvasTexture;
+  woodBump: THREE.CanvasTexture;
+  woodRoughness: THREE.CanvasTexture;
+  backMap: THREE.CanvasTexture;
+  backBump: THREE.CanvasTexture;
+} | null = null;
+
+export function getSharedWoodAssets() {
+  if (cachedWoodAssets) return cachedWoodAssets;
+
+  const width = 1024;
+  const height = 1024;
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = width;
+  colorCanvas.height = height;
+  const ctx = colorCanvas.getContext('2d')!;
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = width;
+  bumpCanvas.height = height;
+  const bCtx = bumpCanvas.getContext('2d')!;
+
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = width;
+  roughCanvas.height = height;
+  const rCtx = roughCanvas.getContext('2d')!;
+
+  const baseGrad = ctx.createLinearGradient(0, 0, width, 0);
+  baseGrad.addColorStop(0, '#dcc6ac');
+  baseGrad.addColorStop(0.24, '#cfb597');
+  baseGrad.addColorStop(0.52, '#e2ceb5');
+  baseGrad.addColorStop(0.78, '#c8ad8e');
+  baseGrad.addColorStop(1, '#d9c2a7');
+  ctx.fillStyle = baseGrad;
+  ctx.fillRect(0, 0, width, height);
+
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, width, height);
+
+  // Satin hand-rubbed wood finish roughness base
+  rCtx.fillStyle = '#707070';
+  rCtx.fillRect(0, 0, width, height);
+
+  // Subtle warm heartwood cathedral bands for natural cabinet timber depth
+  for (let band = 0; band < 7; band++) {
+    const bx = (band + 0.5) * (width / 7) + (Math.random() - 0.5) * 45;
+    const bw = 55 + Math.random() * 65;
+    const g = ctx.createLinearGradient(bx - bw, 0, bx + bw, 0);
+    g.addColorStop(0, 'rgba(92, 62, 36, 0)');
+    g.addColorStop(0.5, 'rgba(92, 62, 36, 0.11)');
+    g.addColorStop(1, 'rgba(92, 62, 36, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(bx - bw, 0, bw * 2, height);
+  }
+
+  for (let i = 0; i < 960; i++) {
+    const x = Math.random() * width;
+    const lineWidth = Math.random() * 2.4 + 0.45;
+    const alpha = Math.random() * 0.28 + 0.06;
+    const isDarkLine = Math.random() > 0.34;
+
+    ctx.strokeStyle = isDarkLine
+      ? `rgba(82, 56, 34, ${alpha * 0.78})`
+      : `rgba(255, 248, 236, ${alpha * 0.52})`;
+    ctx.lineWidth = lineWidth;
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+
+    const wave = (Math.random() - 0.5) * 22;
+    ctx.bezierCurveTo(x + wave, height * 0.33, x - wave, height * 0.66, x + (Math.random() - 0.5) * 12, height);
+    ctx.stroke();
+
+    bCtx.strokeStyle = isDarkLine ? `rgba(22, 22, 22, ${alpha * 2.2})` : `rgba(220, 220, 220, ${alpha * 1.3})`;
+    bCtx.lineWidth = lineWidth;
+    bCtx.stroke();
+
+    rCtx.strokeStyle = isDarkLine ? `rgba(188, 188, 188, ${alpha * 1.6})` : `rgba(92, 92, 92, ${alpha})`;
+    rCtx.lineWidth = lineWidth;
+    rCtx.stroke();
+  }
+
+  const woodMap = new THREE.CanvasTexture(colorCanvas);
+  woodMap.wrapS = THREE.RepeatWrapping;
+  woodMap.wrapT = THREE.RepeatWrapping;
+  woodMap.colorSpace = THREE.SRGBColorSpace;
+
+  const woodBump = new THREE.CanvasTexture(bumpCanvas);
+  woodBump.wrapS = THREE.RepeatWrapping;
+  woodBump.wrapT = THREE.RepeatWrapping;
+
+  const woodRoughness = new THREE.CanvasTexture(roughCanvas);
+  woodRoughness.wrapS = THREE.RepeatWrapping;
+  woodRoughness.wrapT = THREE.RepeatWrapping;
+
+  // Backpanel beadboard planks
+  const backColor = document.createElement('canvas');
+  backColor.width = width;
+  backColor.height = height;
+  const bcCtx = backColor.getContext('2d')!;
+  bcCtx.fillStyle = '#d8c5ae';
+  bcCtx.fillRect(0, 0, width, height);
+
+  const backBumpCv = document.createElement('canvas');
+  backBumpCv.width = width;
+  backBumpCv.height = height;
+  const bbCtx = backBumpCv.getContext('2d')!;
+  bbCtx.fillStyle = '#808080';
+  bbCtx.fillRect(0, 0, width, height);
+
+  const plankW = 72;
+  for (let x = 0; x < width; x += plankW) {
+    bcCtx.fillStyle = 'rgba(84, 62, 42, 0.48)';
+    bcCtx.fillRect(x, 0, 2.2, height);
+    bcCtx.fillStyle = 'rgba(255, 252, 245, 0.42)';
+    bcCtx.fillRect(x + 2.2, 0, 1.3, height);
+
+    bbCtx.fillStyle = '#0c0c0c';
+    bbCtx.fillRect(x, 0, 2.2, height);
+    bbCtx.fillStyle = '#c2c2c2';
+    bbCtx.fillRect(x + 2.2, 0, 1.3, height);
+  }
+  for (let i = 0; i < 360; i++) {
+    const x = Math.random() * width;
+    bcCtx.strokeStyle = `rgba(102, 78, 54, ${Math.random() * 0.1 + 0.02})`;
+    bcCtx.lineWidth = 1;
+    bcCtx.beginPath();
+    bcCtx.moveTo(x, 0);
+    bcCtx.lineTo(x + (Math.random() - 0.5) * 6, height);
+    bcCtx.stroke();
+  }
+
+  const backMap = new THREE.CanvasTexture(backColor);
+  backMap.wrapS = THREE.RepeatWrapping;
+  backMap.wrapT = THREE.RepeatWrapping;
+  backMap.colorSpace = THREE.SRGBColorSpace;
+
+  const backBump = new THREE.CanvasTexture(backBumpCv);
+  backBump.wrapS = THREE.RepeatWrapping;
+  backBump.wrapT = THREE.RepeatWrapping;
+
+  cachedWoodAssets = { woodMap, woodBump, woodRoughness, backMap, backBump };
+  return cachedWoodAssets;
+}
+
+let cachedBokehTex: THREE.CanvasTexture | null = null;
+export function getSharedBokehTexture(): THREE.CanvasTexture {
+  if (cachedBokehTex) return cachedBokehTex;
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#0c0a09';
+  ctx.fillRect(0, 0, 512, 512);
+
+  for (let i = 0; i < 65; i++) {
+    const x = Math.random() * 512;
+    const y = Math.random() * 512;
+    const radius = Math.random() * 85 + 30;
+    const orbGrad = ctx.createRadialGradient(x, y, radius * 0.02, x, y, radius);
+    const alpha = Math.random() * 0.08 + 0.025;
+
+    orbGrad.addColorStop(0, `rgba(235, 225, 210, ${alpha * 1.5})`);
+    orbGrad.addColorStop(0.5, `rgba(140, 128, 110, ${alpha * 0.5})`);
+    orbGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+
+    ctx.fillStyle = orbGrad;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  cachedBokehTex = texture;
+  return texture;
+}
+
+let cachedGlowTex: THREE.CanvasTexture | null = null;
+export function getSharedLightPoolTexture(): THREE.CanvasTexture {
+  if (cachedGlowTex) return cachedGlowTex;
+  const cv = document.createElement('canvas');
+  cv.width = 256;
+  cv.height = 256;
+  const ctx = cv.getContext('2d')!;
+  const grad = ctx.createRadialGradient(128, 128, 4, 128, 128, 126);
+  grad.addColorStop(0, 'rgba(255, 243, 214, 0.55)');
+  grad.addColorStop(0.35, 'rgba(255, 226, 176, 0.22)');
+  grad.addColorStop(0.75, 'rgba(255, 210, 145, 0.05)');
+  grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 256, 256);
+
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  cachedGlowTex = tex;
+  return tex;
+}
+
+// Procedural Studio / Warm Library IBL Environment Map for physically-based foil, wood & cover reflections
+const envCache = new WeakMap<THREE.WebGLRenderer, THREE.Texture>();
+export function getLibraryPMREMEnvironment(gl: THREE.WebGLRenderer): THREE.Texture {
+  const existing = envCache.get(gl);
+  if (existing) return existing;
+
+  const cv = document.createElement('canvas');
+  cv.width = 512;
+  cv.height = 256;
+  const ctx = cv.getContext('2d')!;
+
+  // Warm library room sky-to-floor gradient
+  const bg = ctx.createLinearGradient(0, 0, 0, 256);
+  bg.addColorStop(0, '#3a3128');
+  bg.addColorStop(0.45, '#261f1a');
+  bg.addColorStop(0.55, '#1b1511');
+  bg.addColorStop(1, '#120d0a');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 512, 256);
+
+  // Soft studio skylight & brass reading lamp specular softboxes
+  const lights = [
+    { x: 128, y: 52, rx: 75, ry: 28, c: 'rgba(255, 246, 228, 0.92)' },
+    { x: 256, y: 44, rx: 95, ry: 32, c: 'rgba(255, 249, 236, 0.95)' },
+    { x: 384, y: 52, rx: 75, ry: 28, c: 'rgba(255, 244, 222, 0.90)' },
+    { x: 90, y: 118, rx: 55, ry: 45, c: 'rgba(255, 218, 165, 0.55)' },
+    { x: 420, y: 118, rx: 55, ry: 45, c: 'rgba(240, 232, 220, 0.48)' }
+  ];
+
+  lights.forEach(({ x, y, rx, ry, c }) => {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(1, ry / rx);
+    const g = ctx.createRadialGradient(0, 0, 2, 0, 0, rx);
+    g.addColorStop(0, c);
+    g.addColorStop(0.55, c.replace(/[\d.]+\)$/, '0.28)'));
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  });
+
+  const equirect = new THREE.CanvasTexture(cv);
+  equirect.mapping = THREE.EquirectangularReflectionMapping;
+  equirect.colorSpace = THREE.SRGBColorSpace;
+
+  const pmrem = new THREE.PMREMGenerator(gl);
+  pmrem.compileEquirectangularShader();
+  const renderTarget = pmrem.fromEquirectangular(equirect);
+
+  equirect.dispose();
+  pmrem.dispose();
+
+  envCache.set(gl, renderTarget.texture);
+  return renderTarget.texture;
+}
+
+// Per-book publisher spine textures WITH metallic foil stamping mask & embossing bump map!
+export function createPublisherSpinePBR(
+  title: string,
+  author: string,
+  baseColor: string,
+  thickness: number,
+  isHardcover: boolean,
+  foilStyle: FoilStyle = 'auto'
+): {
+  map: THREE.CanvasTexture;
+  metalnessMap: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const w = Math.max(144, Math.min(360, Math.round(thickness * 500)));
+  const h = 1024;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  const foilMask = document.createElement('canvas');
+  foilMask.width = w;
+  foilMask.height = h;
+  const mCtx = foilMask.getContext('2d')!;
+  mCtx.fillStyle = '#050505';
+  mCtx.fillRect(0, 0, w, h);
+
+  const bumpCv = document.createElement('canvas');
+  bumpCv.width = w;
+  bumpCv.height = h;
+  const bCtx = bumpCv.getContext('2d')!;
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, w, h);
+
+  // Base binding color
+  ctx.fillStyle = baseColor;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle cylindrical spine shading & hinge crease grooves
+  const curveGrad = ctx.createLinearGradient(0, 0, w, 0);
+  curveGrad.addColorStop(0, 'rgba(0, 0, 0, 0.42)');
+  curveGrad.addColorStop(0.09, 'rgba(0, 0, 0, 0.14)');
+  curveGrad.addColorStop(0.18, 'rgba(255, 255, 255, 0.10)');
+  curveGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.03)');
+  curveGrad.addColorStop(0.82, 'rgba(255, 255, 255, 0.08)');
+  curveGrad.addColorStop(0.91, 'rgba(0, 0, 0, 0.16)');
+  curveGrad.addColorStop(1, 'rgba(0, 0, 0, 0.46)');
+  ctx.fillStyle = curveGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Fine cloth/paper grain across spine
+  for (let y = 0; y < h; y += 4) {
+    ctx.fillStyle = y % 8 === 0 ? 'rgba(0, 0, 0, 0.035)' : 'rgba(255, 255, 255, 0.025)';
+    ctx.fillRect(0, y, w, 1);
+    bCtx.fillStyle = y % 8 === 0 ? '#777777' : '#898989';
+    bCtx.fillRect(0, y, w, 1);
+  }
+
+  // Raised bookbinder spine hubs / ribs on hardcovers
+  if (isHardcover) {
+    const ribPositions = [92, 230, h - 230, h - 92];
+    ribPositions.forEach((ry) => {
+      const ribGrad = ctx.createLinearGradient(0, ry - 7, 0, ry + 7);
+      ribGrad.addColorStop(0, 'rgba(255,255,255,0.16)');
+      ribGrad.addColorStop(0.45, 'rgba(255,255,255,0.05)');
+      ribGrad.addColorStop(1, 'rgba(0,0,0,0.34)');
+      ctx.fillStyle = ribGrad;
+      ctx.fillRect(4, ry - 6, w - 8, 12);
+
+      const bumpRib = bCtx.createLinearGradient(0, ry - 7, 0, ry + 7);
+      bumpRib.addColorStop(0, '#808080');
+      bumpRib.addColorStop(0.5, '#e8e8e8');
+      bumpRib.addColorStop(1, '#585858');
+      bCtx.fillStyle = bumpRib;
+      bCtx.fillRect(4, ry - 6, w - 8, 12);
+    });
+  }
+
+  const foil = getFoilColors(baseColor, foilStyle);
+
+  // Stamped decorative border
+  ctx.strokeStyle = foil.border;
+  ctx.lineWidth = 2;
+  ctx.strokeRect(10, 22, w - 20, h - 44);
+
+  if (foil.isMetallic) {
+    mCtx.strokeStyle = '#d4d4d4';
+    mCtx.lineWidth = 2.2;
+    mCtx.strokeRect(10, 22, w - 20, h - 44);
+  }
+  // Debossed foil impression in bumpMap
+  bCtx.strokeStyle = '#4a4a4a';
+  bCtx.lineWidth = 2.2;
+  bCtx.strokeRect(10, 22, w - 20, h - 44);
+
+  // Top & bottom crown bands
+  ctx.fillStyle = foil.border;
+  ctx.fillRect(10, 34, w - 20, 3);
+  ctx.fillRect(10, h - 37, w - 20, 3);
+  if (foil.isMetallic) {
+    mCtx.fillStyle = '#e5e5e5';
+    mCtx.fillRect(10, 34, w - 20, 3);
+    mCtx.fillRect(10, h - 37, w - 20, 3);
+  }
+
+  const cleanTitle = title.replace(/\s*\([^)]*\)/g, '').split(':')[0].trim();
+  const titleSize = Math.max(16, Math.min(30, Math.round(w * 0.165)));
+  const authorSize = Math.max(12, Math.round(titleSize * 0.70));
+  const displayTitle = (cleanTitle.length > 28 ? cleanTitle.slice(0, 26) + '…' : cleanTitle).toUpperCase();
+  const displayAuthor = author.length > 22 ? author.slice(0, 20) + '…' : author;
+
+  // Draw text on color, metallic mask, and deboss bump
+  const drawRotatedText = (
+    targetCtx: CanvasRenderingContext2D,
+    titleFill: string,
+    authorFill: string,
+    withShadow: boolean
+  ) => {
+    targetCtx.save();
+    targetCtx.translate(w / 2, h / 2);
+    targetCtx.rotate(Math.PI / 2);
+    targetCtx.textAlign = 'center';
+    targetCtx.textBaseline = 'middle';
+
+    if (withShadow) {
+      targetCtx.shadowColor = foil.shadow;
+      targetCtx.shadowBlur = 3;
+      targetCtx.shadowOffsetX = 1;
+      targetCtx.shadowOffsetY = 1;
+    }
+
+    targetCtx.fillStyle = titleFill;
+    targetCtx.font = `700 ${titleSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
+    targetCtx.fillText(displayTitle, -55, 0);
+
+    targetCtx.fillStyle = authorFill;
+    targetCtx.font = `500 ${authorSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
+    targetCtx.fillText(displayAuthor, 255, 0);
+    targetCtx.restore();
+  };
+
+  drawRotatedText(ctx, foil.text, foil.mutedText, true);
+  if (foil.isMetallic) {
+    drawRotatedText(mCtx, '#ffffff', '#d8d8d8', false);
+  }
+  drawRotatedText(bCtx, '#484848', '#585858', false);
+
+  // Publisher emblem colophon at foot of spine
+  const markW = Math.min(32, w * 0.34);
+  const markX = (w - markW) / 2;
+  const markY = h - markW - 48;
+  ctx.strokeStyle = foil.border;
+  ctx.lineWidth = 1.6;
+  ctx.strokeRect(markX, markY, markW, markW);
+
+  ctx.fillStyle = foil.text;
+  ctx.font = 'bold 12px Georgia, serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(cleanTitle.charAt(0) || '★', markX + markW / 2, markY + markW / 2);
+
+  if (foil.isMetallic) {
+    mCtx.strokeStyle = '#e5e5e5';
+    mCtx.lineWidth = 1.8;
+    mCtx.strokeRect(markX, markY, markW, markW);
+    mCtx.fillStyle = '#ffffff';
+    mCtx.font = 'bold 12px Georgia, serif';
+    mCtx.textAlign = 'center';
+    mCtx.textBaseline = 'middle';
+    mCtx.fillText(cleanTitle.charAt(0) || '★', markX + markW / 2, markY + markW / 2);
+  }
+
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+
+  const metalnessMap = new THREE.CanvasTexture(foilMask);
+  const bumpMap = new THREE.CanvasTexture(bumpCv);
+
+  return { map, metalnessMap, bumpMap };
+}
+
+export function createPublisherFrontCoverTexture(
+  title: string,
+  author: string,
+  baseColor: string,
+  foilStyle: FoilStyle = 'auto'
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 640;
+  canvas.height = 920;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = baseColor || '#3d3028';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const shade = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+  shade.addColorStop(0, 'rgba(255, 255, 255, 0.08)');
+  shade.addColorStop(0.5, 'rgba(0, 0, 0, 0.06)');
+  shade.addColorStop(1, 'rgba(0, 0, 0, 0.32)');
+  ctx.fillStyle = shade;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Spine hinge groove on left of front cover
+  const hinge = ctx.createLinearGradient(0, 0, 42, 0);
+  hinge.addColorStop(0, 'rgba(0, 0, 0, 0.36)');
+  hinge.addColorStop(0.55, 'rgba(0, 0, 0, 0.14)');
+  hinge.addColorStop(0.75, 'rgba(255, 255, 255, 0.08)');
+  hinge.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = hinge;
+  ctx.fillRect(0, 0, 42, canvas.height);
+
+  const foil = getFoilColors(baseColor, foilStyle);
+  ctx.strokeStyle = foil.border;
+  ctx.lineWidth = 3;
+  ctx.strokeRect(38, 38, canvas.width - 76, canvas.height - 76);
+  ctx.lineWidth = 1.2;
+  ctx.strokeRect(50, 50, canvas.width - 100, canvas.height - 100);
+
+  const cleanTitle = (title || 'Untitled').replace(/\s*\([^)]*\)/g, '').split(':')[0].trim();
+  const words = cleanTitle.toUpperCase().split(/\s+/);
+  const lines: string[] = [];
+  let cur = '';
+  ctx.font = '700 44px "Plus Jakarta Sans", system-ui, sans-serif';
+  for (const w of words) {
+    const test = cur ? `${cur} ${w}` : w;
+    if (ctx.measureText(test).width > canvas.width - 160 && cur) {
+      lines.push(cur);
+      cur = w;
+    } else {
+      cur = test;
+    }
+  }
+  if (cur) lines.push(cur);
+
+  ctx.fillStyle = foil.text;
+  ctx.textAlign = 'center';
+  let ty = 260;
+  for (const ln of lines.slice(0, 4)) {
+    ctx.fillText(ln, canvas.width / 2, ty);
+    ty += 58;
+  }
+
+  ctx.strokeStyle = foil.border;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(canvas.width / 2 - 70, ty + 14);
+  ctx.lineTo(canvas.width / 2 + 70, ty + 14);
+  ctx.stroke();
+
+  ctx.fillStyle = foil.mutedText;
+  ctx.font = '600 24px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.fillText((author || '').slice(0, 32), canvas.width / 2, canvas.height - 115);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  return texture;
+}
+
+export function createPublisherBackCoverTexture(
+  title: string,
+  author: string,
+  blurb: string,
+  isbn: string,
+  baseColor: string,
+  foilStyle: FoilStyle = 'auto'
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 640;
+  canvas.height = 896;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = baseColor;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const vignette = ctx.createLinearGradient(0, 0, 0, canvas.height);
+  vignette.addColorStop(0, 'rgba(255, 255, 255, 0.06)');
+  vignette.addColorStop(0.5, 'rgba(0, 0, 0, 0.14)');
+  vignette.addColorStop(1, 'rgba(0, 0, 0, 0.42)');
+  ctx.fillStyle = vignette;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const foil = getFoilColors(baseColor, foilStyle);
+  const cleanTitle = title.replace(/\s*\([^)]*\)/g, '').split(':')[0].trim();
+
+  ctx.strokeStyle = foil.border;
+  ctx.lineWidth = 1.2;
+  ctx.strokeRect(26, 26, canvas.width - 52, canvas.height - 52);
+
+  ctx.fillStyle = foil.text;
+  ctx.font = '700 24px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(cleanTitle.length > 30 ? cleanTitle.slice(0, 28) + '…' : cleanTitle, 48, 76);
+
+  ctx.fillStyle = foil.mutedText;
+  ctx.font = '500 17px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.fillText(author, 48, 106);
+
+  ctx.strokeStyle = foil.border;
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(48, 126);
+  ctx.lineTo(canvas.width - 48, 126);
+  ctx.stroke();
+
+  ctx.fillStyle = foil.text;
+  ctx.font = '400 17px "Plus Jakarta Sans", system-ui, sans-serif';
+  const words = (blurb || 'No publisher synopsis recorded.').replace(/<[^>]+>/g, '').split(/\s+/);
+  let line = '';
+  let y = 166;
+  let count = 0;
+
+  for (let n = 0; n < words.length; n++) {
+    const testLine = line + words[n] + ' ';
+    const metrics = ctx.measureText(testLine);
+    if (metrics.width > canvas.width - 96 && n > 0) {
+      ctx.fillText(line.trim(), 48, y);
+      line = words[n] + ' ';
+      y += 28;
+      count++;
+      if (count >= 15) {
+        ctx.fillText(line.trim() + '…', 48, y);
+        break;
+      }
+    } else {
+      line = testLine;
+    }
+  }
+  if (count < 15) ctx.fillText(line.trim(), 48, y);
+
+  // Crisp realistic ISBN barcode block
+  const bWidth = 210;
+  const bHeight = 98;
+  const bX = canvas.width - bWidth - 48;
+  const bY = canvas.height - bHeight - 48;
+
+  ctx.fillStyle = '#faf8f2';
+  ctx.fillRect(bX, bY, bWidth, bHeight);
+
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 10px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(`ISBN ${isbn || '978-0000000000'}`, bX + bWidth / 2, bY + 17);
+
+  for (let i = 16; i < bWidth - 16; i += 3.5) {
+    if ((Math.round(i) * 31) % 5 !== 0) {
+      const barW = ((Math.round(i) * 17) % 3 === 0) ? 2.4 : 1.3;
+      ctx.fillRect(bX + i, bY + 26, barW, 58);
+    }
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+// High-resolution (1200x1680) crisp ink open-book page texture with 16x anisotropy for sharp 3D legibility!
+export function createOpenPageTexture(
+  side: 'left' | 'right',
+  bookTitle: string,
+  bookAuthor: string,
+  entry?: BookPageEntry
+): THREE.CanvasTexture {
+  const W = 1200;
+  const H = 1680;
+  const cv = document.createElement('canvas');
+  cv.width = W;
+  cv.height = H;
+  const ctx = cv.getContext('2d')!;
+
+  // Warm low-glare rag paper tone (prevents white blowout under ACES tone mapping)
+  ctx.fillStyle = '#efe6d4';
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle spine gutter shadow on inner edge
+  const gutter =
+    side === 'left'
+      ? ctx.createLinearGradient(W - 170, 0, W, 0)
+      : ctx.createLinearGradient(170, 0, 0, 0);
+  gutter.addColorStop(0, 'rgba(55, 40, 22, 0)');
+  gutter.addColorStop(0.72, 'rgba(48, 34, 18, 0.08)');
+  gutter.addColorStop(1, 'rgba(30, 20, 10, 0.24)');
+  ctx.fillStyle = gutter;
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.strokeStyle = 'rgba(115, 95, 68, 0.22)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(2, 2, W - 4, H - 4);
+
+  // Crisp running header
+  ctx.fillStyle = '#4e4234';
+  ctx.font = '700 24px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  const headerText =
+    side === 'left'
+      ? bookAuthor.toUpperCase()
+      : bookTitle.replace(/\s*\([^)]*\)/g, '').split(':')[0].trim().toUpperCase();
+  ctx.fillText(headerText.slice(0, 34), W / 2, 104);
+
+  ctx.strokeStyle = 'rgba(90, 75, 55, 0.26)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(116, 134);
+  ctx.lineTo(W - 116, 134);
+  ctx.stroke();
+
+  if (!entry) {
+    if (side === 'left') {
+      ctx.fillStyle = '#14100c';
+      ctx.font = '700 50px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      const shortTitle = bookTitle.split(':')[0].trim();
+      ctx.fillText(shortTitle.slice(0, 22), W / 2, 665);
+      if (shortTitle.length > 22) {
+        ctx.fillText(shortTitle.slice(22, 44), W / 2, 735);
+      }
+
+      ctx.fillStyle = '#3e3328';
+      ctx.font = '600 34px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.fillText(bookAuthor.slice(0, 28), W / 2, 825);
+
+      ctx.strokeStyle = 'rgba(90, 72, 48, 0.42)';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(W / 2 - 120, 900);
+      ctx.lineTo(W / 2 + 120, 900);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = '#4e4234';
+      ctx.font = '600 33px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('No saved pages yet', W / 2, 785);
+      ctx.fillStyle = '#6e5f4d';
+      ctx.font = '500 28px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.fillText('Use Scan Page or Quote below', W / 2, 845);
+    }
+  } else {
+    let y = 232;
+    if (entry.chapterTitle) {
+      ctx.fillStyle = '#110d0a';
+      ctx.font = '700 35px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(entry.chapterTitle.toUpperCase().slice(0, 32), W / 2, y);
+      y += 74;
+    }
+
+    ctx.textAlign = 'left';
+    const blocks = entry.blocks?.length
+      ? entry.blocks
+      : [{ id: 'fallback', type: 'paragraph' as const, text: entry.rawText, indent: true }];
+
+    for (const blk of blocks) {
+      if (y > 1480) break;
+      if (blk.type === 'divider') {
+        ctx.fillStyle = '#4e4234';
+        ctx.textAlign = 'center';
+        ctx.font = '700 30px "Plus Jakarta Sans", system-ui, sans-serif';
+        ctx.fillText('•   •   •', W / 2, y + 14);
+        ctx.textAlign = 'left';
+        y += 62;
+        continue;
+      }
+      if (blk.type === 'chapter') {
+        ctx.fillStyle = '#110d0a';
+        ctx.textAlign = 'center';
+        ctx.font = '700 34px "Plus Jakarta Sans", system-ui, sans-serif';
+        ctx.fillText(blk.text.slice(0, 34), W / 2, y + 10);
+        ctx.textAlign = 'left';
+        y += 68;
+        continue;
+      }
+
+      const isQuote = blk.type === 'blockquote' || blk.type === 'verse';
+      const marginX = isQuote ? 164 : 118;
+      const maxW = isQuote ? W - 310 : W - 236;
+      const firstIndent = blk.indent && !isQuote ? 52 : 0;
+
+      // Medium-weight deep carbon ink for crisp 3D page legibility
+      ctx.font = isQuote
+        ? 'italic 500 34px "Plus Jakarta Sans", system-ui, sans-serif'
+        : '500 35px "Plus Jakarta Sans", system-ui, sans-serif';
+      const words = blk.text.split(/\s+/);
+      let line = '';
+      let isFirstLine = true;
+
+      for (let i = 0; i < words.length; i++) {
+        const avail = maxW - (isFirstLine ? firstIndent : 0);
+        const test = line + words[i] + ' ';
+        if (ctx.measureText(test).width > avail && line) {
+          const drawX = marginX + (isFirstLine ? firstIndent : 0);
+          ctx.fillStyle = '#110d0a';
+          ctx.fillText(line.trim(), drawX, y);
+          line = words[i] + ' ';
+          y += 54;
+          isFirstLine = false;
+          if (y > 1490) break;
+        } else {
+          line = test;
+        }
+      }
+      if (line.trim() && y <= 1490) {
+        const drawX = marginX + (isFirstLine ? firstIndent : 0);
+        ctx.fillStyle = '#110d0a';
+        ctx.fillText(line.trim(), drawX, y);
+        y += 66;
+      }
+    }
+
+    if (entry.pageNumber) {
+      ctx.fillStyle = '#4e4234';
+      ctx.font = '700 26px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`p. ${entry.pageNumber}`, W / 2, 1585);
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 16;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  return tex;
+}

@@ -1,8 +1,22 @@
+:root {
+  --font-ui: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+  font-family: var(--font-ui);
+}
+
 html, body, #root {
   width: 100%;
   height: 100%;
   margin: 0;
   padding: 0;
   overflow: hidden;
-  background-color: #121212;
+  background-color: #0c0a09;
+  font-family: var(--font-ui);
+}
+
+button, input, select, textarea {
+  font-family: var(--font-ui);
 }
