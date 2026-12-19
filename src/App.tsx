@@ -40,6 +40,10 @@ import { SpineScannerModal } from './scanner/SpineScannerModal';
 import { OpenBookStudio } from './components/OpenBookStudio';
 import { ReadingRoomView } from './views/ReadingRoomView';
 import { ShelvesView } from './views/ShelvesView';
+import {
+  TrashcanDeleteDirector,
+  type TrashcanDeleteRunSpec
+} from './scene/TrashcanDeleteDirector';
 
 type AppTab = 'shelf' | 'shelves' | 'reading-room';
 
@@ -146,6 +150,10 @@ const DropdownBookItem = React.memo(function DropdownBookItem({
 });
 
 export default function App() {
+  return <MainShelfApp />;
+}
+
+function MainShelfApp() {
   const rawShelves = useLiveQuery(() => db.shelves.orderBy('createdAt').toArray());
   const rawBooks = useLiveQuery(() => db.books.toArray());
   const rawEntries = useLiveQuery(() => db.entries.orderBy('createdAt').toArray());
@@ -189,9 +197,16 @@ export default function App() {
     [shelves, activeShelfId]
   );
 
+  const [pendingDeletedIds, setPendingDeletedIds] = useState<number[]>([]);
+
   const books = useMemo(
-    () => allBooks.filter((b) => (b.shelfCollectionId ?? defaultShelfId) === activeShelfId),
-    [allBooks, activeShelfId, defaultShelfId]
+    () =>
+      allBooks.filter(
+        (b) =>
+          (b.shelfCollectionId ?? defaultShelfId) === activeShelfId &&
+          (b.id === undefined || !pendingDeletedIds.includes(b.id))
+      ),
+    [allBooks, activeShelfId, defaultShelfId, pendingDeletedIds]
   );
 
   const entries = useMemo(() => {
@@ -269,7 +284,9 @@ export default function App() {
   const [showDetailsSheet, setShowDetailsSheet] = useState(false);
   const [isActionMenuOpen, setIsActionMenuOpen] = useState(false);
   const [isEditingSpineOpen, setIsEditingSpineOpen] = useState(false);
-  const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [activeDeleteRun, setActiveDeleteRun] = useState<TrashcanDeleteRunSpec | null>(null);
+  const deleteRunCounterRef = useRef(1);
+  const isDeletingBook = activeDeleteRun !== null;
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingBook, setEditingBook] = useState<SavedBook | null>(null);
@@ -382,6 +399,7 @@ export default function App() {
       const activeInteracting =
         activeTab !== 'shelf' ||
         isSelected ||
+        isDeletingBook ||
         isModalOpen ||
         isHoldingPlacingBook ||
         isBrowseMode ||
@@ -398,7 +416,15 @@ export default function App() {
       events.forEach((ev) => window.removeEventListener(ev, resetIdleTimer));
       clearInterval(checkInterval);
     };
-  }, [activeTab, isSelected, isModalOpen, isHoldingPlacingBook, isBrowseMode, isDocHidden]);
+  }, [
+    activeTab,
+    isSelected,
+    isDeletingBook,
+    isModalOpen,
+    isHoldingPlacingBook,
+    isBrowseMode,
+    isDocHidden
+  ]);
 
   const startPlacingBook = useCallback(
     (bookToPlace: SavedBook, defaultOverride?: { row: number; slot: number }) => {
@@ -465,7 +491,12 @@ export default function App() {
 
     for (let r = 0; r < totalShelves; r++) {
       const rowBooks = books
-        .filter((b) => (b.shelfRow ?? 0) === r && b.id !== editingBook?.id)
+        .filter(
+          (b) =>
+            (b.shelfRow ?? 0) === r &&
+            b.id !== editingBook?.id &&
+            b.id !== activeDeleteRun?.book.id
+        )
         .sort((a, b) => (a.shelfIndex ?? 0) - (b.shelfIndex ?? 0));
 
       const isHoveredRow = isEditingOrAdding && hoveredPlacement?.row === r;
@@ -519,7 +550,16 @@ export default function App() {
     }
 
     return { positionsMap, bookends };
-  }, [books, totalShelves, isEditingOrAdding, hoveredPlacement, editingBook, relaxedRows, bookTiltEnabled]);
+  }, [
+    books,
+    totalShelves,
+    isEditingOrAdding,
+    hoveredPlacement,
+    editingBook,
+    activeDeleteRun,
+    relaxedRows,
+    bookTiltEnabled
+  ]);
 
   const bookShelfPositions = shelfLayout.positionsMap;
 
@@ -588,14 +628,16 @@ export default function App() {
 
   const isBrowseRef = useRef(isBrowseMode);
   const isPlacingRef = useRef(isHoldingPlacingBook);
+  const isDeletingRef = useRef(isDeletingBook);
   const lastHoverTickRef = useRef(0);
   useEffect(() => {
     isBrowseRef.current = isBrowseMode;
     isPlacingRef.current = isHoldingPlacingBook;
-  }, [isBrowseMode, isHoldingPlacingBook]);
+    isDeletingRef.current = isDeletingBook;
+  }, [isBrowseMode, isHoldingPlacingBook, isDeletingBook]);
 
   const handleBookHover = useCallback((id: number) => {
-    if (!isBrowseRef.current && !isPlacingRef.current) {
+    if (!isBrowseRef.current && !isPlacingRef.current && !isDeletingRef.current) {
       setHoveredBookId((prev) => {
         if (prev !== id) {
           const now = performance.now();
@@ -611,14 +653,14 @@ export default function App() {
   }, []);
 
   const handleBookUnhover = useCallback((id: number) => {
-    if (!isBrowseRef.current && !isPlacingRef.current) {
+    if (!isBrowseRef.current && !isPlacingRef.current && !isDeletingRef.current) {
       setHoveredBookId((curr) => (curr === id ? null : curr));
       document.body.style.cursor = 'default';
     }
   }, []);
 
   const handleBookSelect = useCallback((id: number) => {
-    if (isPlacingRef.current) return;
+    if (isPlacingRef.current || isDeletingRef.current) return;
     setSelectedId((prev) => {
       if (prev === id) return prev;
       audioManager.playDeepSoftWhoosh();
@@ -833,24 +875,57 @@ export default function App() {
     }
   };
 
-  const handleDeleteBook = (id?: number) => {
-    if (!id) return;
-    audioManager.playButtonHum();
-    setSelectedId(null);
-    setIsFlipped(false);
-    setIsBookOpen(false);
-    setShowDetailsSheet(false);
-    setIsActionMenuOpen(false);
-    setDeletingId(id);
+  const handleDeleteBook = useCallback(
+    (id?: number) => {
+      if (!id || activeDeleteRun) return;
+      const targetBook = books.find((b) => b.id === id);
+      if (!targetBook) return;
 
-    setTimeout(async () => {
-      await db.transaction('rw', db.books, db.entries, async () => {
-        await db.books.delete(id);
-        await db.entries.where('bookId').equals(id).delete();
+      const fallbackRow = THREE.MathUtils.clamp(targetBook.shelfRow ?? 0, 0, totalShelves - 1);
+      const pos = bookShelfPositions.get(id) ?? { x: 0, row: fallbackRow, leanZ: 0 };
+      const dim = getBookDimensions(targetBook);
+      const shelfTopY =
+        (pos.row - (totalShelves - 1) / 2) * SHELF_HEIGHT_GAP - 1.25 + SHELF_THICKNESS / 2;
+      const shelfBookY = shelfTopY + dim.height / 2;
+      const canTargetX = THREE.MathUtils.clamp(pos.x, -4.2, 4.2);
+
+      audioManager.playButtonHum();
+      setSelectedId(null);
+      setIsFlipped(false);
+      setIsBookOpen(false);
+      setShowDetailsSheet(false);
+      setIsActionMenuOpen(false);
+      setIsBrowseMode(false);
+      setHoveredBookId(null);
+      setHighlightedBookId(null);
+
+      deleteRunCounterRef.current += 1;
+      setActiveDeleteRun({
+        runId: deleteRunCounterRef.current,
+        book: targetBook,
+        shelfRow: pos.row,
+        startPos: [pos.x, shelfBookY, 0],
+        startLeanZ: pos.leanZ,
+        canTargetX
       });
-      setDeletingId(null);
-    }, 1100);
-  };
+    },
+    [activeDeleteRun, books, totalShelves, bookShelfPositions]
+  );
+
+  const handleFinishDeleteRun = useCallback(async (deletedId: number) => {
+    setPendingDeletedIds((prev) => (prev.includes(deletedId) ? prev : [...prev, deletedId]));
+    setActiveDeleteRun(null);
+    try {
+      await db.transaction('rw', db.books, db.entries, async () => {
+        await db.books.delete(deletedId);
+        await db.entries.where('bookId').equals(deletedId).delete();
+      });
+    } finally {
+      setTimeout(() => {
+        setPendingDeletedIds((prev) => prev.filter((id) => id !== deletedId));
+      }, 350);
+    }
+  }, []);
 
   const handlePointerMove = (e: React.PointerEvent) => {
     const x = (e.clientX / window.innerWidth) * 2 - 1;
@@ -899,8 +974,9 @@ export default function App() {
   const openRightEntry = activeBookEntries[safeOpenIdx];
   const openLeftEntry = safeOpenIdx > 0 ? activeBookEntries[safeOpenIdx - 1] : undefined;
 
-  // Top bar is inaccessible & hidden while a book is displayed in spotlight, being placed, or a saved page is expanded!
-  const isTopBarLocked = isSelected || isHoldingPlacingBook || isPageModalExpanded;
+  // Top bar is inaccessible & hidden while a book is displayed in spotlight, being placed, being thrown away, or a saved page is expanded!
+  const isTopBarLocked =
+    isSelected || isHoldingPlacingBook || isPageModalExpanded || isDeletingBook;
 
   return (
     <div
@@ -1652,7 +1728,7 @@ export default function App() {
           )}
 
           {/* RESTORED BULLSEYE SCROLL BUTTON & SLIDER */}
-          {!isHoldingPlacingBook && !isSelected && (
+          {!isHoldingPlacingBook && !isSelected && !isDeletingBook && (
             <div
               style={{
                 position: 'absolute',
@@ -1803,7 +1879,7 @@ export default function App() {
           )}
 
           {/* SPOTLIGHT CONTROLS: Classic Centered Trio (Flip · i · ✕) + Side Popup Action Menu Button (⋯) */}
-          {activeBook && !isBookOpen && !deletingId && !isEditingOrAdding && (
+          {activeBook && !isBookOpen && !isDeletingBook && !isEditingOrAdding && (
             <>
               {/* Centered Classic 3 Glossy Round Buttons with Info ('i') at the Exact Center */}
               <div
@@ -2110,7 +2186,7 @@ export default function App() {
           )}
 
           {/* OPEN BOOK READER & PHOTO OCR SHEET */}
-          {activeBook && isBookOpen && !deletingId && !isEditingOrAdding && (
+          {activeBook && isBookOpen && !isDeletingBook && !isEditingOrAdding && (
             <OpenBookStudio
               book={activeBook}
               entries={activeBookEntries}
@@ -2124,7 +2200,7 @@ export default function App() {
           )}
 
           {/* COMPACT INFO & MATERIAL POPUP (Gentle bottom height on mobile so book isn't pushed high!) */}
-          {activeBook && !isBookOpen && showDetailsSheet && !deletingId && !isEditingOrAdding && (
+          {activeBook && !isBookOpen && showDetailsSheet && !isDeletingBook && !isEditingOrAdding && (
             <div
               onPointerDown={(e) => e.stopPropagation()}
               style={{
@@ -2288,7 +2364,7 @@ export default function App() {
       )}
 
       {/* RESTORED GLOSSY TRANSPARENT MAIN-PAGE BOTTOM LEFT (MOON/SUN) & BOTTOM RIGHT (GEAR) BUTTONS */}
-      {!isHoldingPlacingBook && !isSelected && !isPageModalExpanded && (
+      {!isHoldingPlacingBook && !isSelected && !isPageModalExpanded && !isDeletingBook && (
         <>
           <button
             onClick={() => {
@@ -2581,7 +2657,7 @@ export default function App() {
         <Canvas
           frameloop={activeTab === 'shelf' && !isDocHidden ? 'always' : 'never'}
           dpr={[1, Math.min(typeof window !== 'undefined' ? window.devicePixelRatio : 1, isMobile ? 1.75 : 2)]}
-          camera={{ position: [0, 0.0, 12.6], fov: 45 }}
+          camera={{ position: [0, 0.15, 14.2], fov: 45 }}
           shadows
           gl={{
             powerPreference: 'high-performance',
@@ -2612,6 +2688,7 @@ export default function App() {
 
           <CameraController
             isSelected={isSelected}
+            isDeleting={isDeletingBook}
             isPickingPosition={isHoldingPlacingBook}
             isBrowseMode={isBrowseMode}
             isIdle={isIdle}
@@ -2633,7 +2710,11 @@ export default function App() {
             themeProgressRef={themeProgressRef}
           />
 
-          <DarkFocusCurtain active={isSelected} themeProgressRef={themeProgressRef} />
+          <DarkFocusCurtain
+            active={isSelected}
+            fastDismiss={isDeletingBook}
+            themeProgressRef={themeProgressRef}
+          />
           <ArchitecturalBookcase shelfCount={totalShelves} themeProgressRef={themeProgressRef} />
 
           {!isSelected &&
@@ -2672,56 +2753,66 @@ export default function App() {
             />
           )}
 
-          {books.map((book) => {
-            const pos = bookShelfPositions.get(book.id!) || { x: 0, row: 0, leanZ: 0 };
-            const isThisSelected = selectedId === book.id;
-            const isNeighbor =
-              effectiveHoveredId !== null &&
-              effectiveHoveredId !== undefined &&
-              (pos.prevId === effectiveHoveredId || pos.nextId === effectiveHoveredId);
+          {books
+            .filter((b) => b.id !== activeDeleteRun?.book.id)
+            .map((book) => {
+              const pos = bookShelfPositions.get(book.id!) || { x: 0, row: 0, leanZ: 0 };
+              const isThisSelected = selectedId === book.id;
+              const isNeighbor =
+                effectiveHoveredId !== null &&
+                effectiveHoveredId !== undefined &&
+                (pos.prevId === effectiveHoveredId || pos.nextId === effectiveHoveredId);
 
-            return (
-              <BookMesh
-                key={book.id}
-                book={book}
-                shelfX={pos.x}
-                shelfRow={pos.row}
-                leanAngleZ={pos.leanZ}
-                totalShelves={totalShelves}
-                isSelected={isThisSelected}
-                isFlipped={isThisSelected && isFlipped}
-                isBookOpen={isThisSelected && isBookOpen}
-                showDetailsSheet={isThisSelected && showDetailsSheet}
-                activeLeftEntry={isThisSelected ? openLeftEntry : undefined}
-                activeRightEntry={isThisSelected ? openRightEntry : undefined}
-                entryCount={(book.id !== undefined && entriesCountMap.get(book.id)) || 0}
-                pageTurnSignal={pageTurnSignal}
-                isDeleting={deletingId === book.id}
-                isHighlighted={highlightedBookId === book.id}
-                isPlacing={editingBook?.id === book.id}
-                isHovered={effectiveHoveredId === book.id}
-                isNeighborHovered={isNeighbor}
-                isEditingOrAdding={isEditingOrAdding}
-                isBrowseMode={isBrowseMode}
-                isMobile={isMobile}
-                hasSelection={selectedId !== null}
-                placementMode={placementMode}
-                ghostNormPos={ghostNormPos}
-                pointerPos={pointerPos}
-                onHover={handleBookHover}
-                onUnhover={handleBookUnhover}
-                onSelect={handleBookSelect}
-                onTurnOpenPage={handleTurn3DOpenPage}
-              />
-            );
-          })}
+              return (
+                <BookMesh
+                  key={book.id}
+                  book={book}
+                  shelfX={pos.x}
+                  shelfRow={pos.row}
+                  leanAngleZ={pos.leanZ}
+                  totalShelves={totalShelves}
+                  isSelected={isThisSelected}
+                  isFlipped={isThisSelected && isFlipped}
+                  isBookOpen={isThisSelected && isBookOpen}
+                  showDetailsSheet={isThisSelected && showDetailsSheet}
+                  activeLeftEntry={isThisSelected ? openLeftEntry : undefined}
+                  activeRightEntry={isThisSelected ? openRightEntry : undefined}
+                  entryCount={(book.id !== undefined && entriesCountMap.get(book.id)) || 0}
+                  pageTurnSignal={pageTurnSignal}
+                  isDeleting={false}
+                  isHighlighted={highlightedBookId === book.id}
+                  isPlacing={editingBook?.id === book.id}
+                  isHovered={effectiveHoveredId === book.id && !isDeletingBook}
+                  isNeighborHovered={isNeighbor && !isDeletingBook}
+                  isEditingOrAdding={isEditingOrAdding || isDeletingBook}
+                  isBrowseMode={isBrowseMode}
+                  isMobile={isMobile}
+                  hasSelection={selectedId !== null}
+                  placementMode={placementMode}
+                  ghostNormPos={ghostNormPos}
+                  pointerPos={pointerPos}
+                  onHover={handleBookHover}
+                  onUnhover={handleBookUnhover}
+                  onSelect={handleBookSelect}
+                  onTurnOpenPage={handleTurn3DOpenPage}
+                />
+              );
+            })}
+
+          <TrashcanDeleteDirector
+            activeRun={activeDeleteRun}
+            totalShelves={totalShelves}
+            isMobile={isMobile}
+            controlsRef={controlsRef}
+            onRunFinished={handleFinishDeleteRun}
+          />
 
           <OrbitControls
             ref={controlsRef}
-            enabled={!selectedId && !deletingId && !isHoldingPlacingBook && !isIdle}
-            maxPolarAngle={Math.PI / 2 + 0.05}
+            enabled={!selectedId && !isDeletingBook && !isHoldingPlacingBook && !isIdle}
+            maxPolarAngle={Math.PI / 2 - 0.03}
             minDistance={3.5}
-            maxDistance={22}
+            maxDistance={24}
             onStart={() => {
               isUserInteracting.current = true;
             }}

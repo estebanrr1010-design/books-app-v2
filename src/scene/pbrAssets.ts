@@ -342,6 +342,363 @@ export function getSharedWoodAssets() {
   return cachedWoodAssets;
 }
 
+let cachedFloorAssets: {
+  floorMap: THREE.CanvasTexture;
+  floorBump: THREE.CanvasTexture;
+  floorRoughness: THREE.CanvasTexture;
+  floorAlphaMask: THREE.CanvasTexture;
+  rectContactShadow: THREE.CanvasTexture;
+  discContactShadow: THREE.CanvasTexture;
+} | null = null;
+
+export function getSharedFloorAssets() {
+  if (cachedFloorAssets) return cachedFloorAssets;
+
+  const size = 1024;
+  const colorCv = document.createElement('canvas');
+  colorCv.width = size;
+  colorCv.height = size;
+  const ctx = colorCv.getContext('2d')!;
+
+  const bumpCv = document.createElement('canvas');
+  bumpCv.width = size;
+  bumpCv.height = size;
+  const bCtx = bumpCv.getContext('2d')!;
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, size, size);
+
+  const roughCv = document.createElement('canvas');
+  roughCv.width = size;
+  roughCv.height = size;
+  const rCtx = roughCv.getContext('2d')!;
+  rCtx.fillStyle = '#8a8a8a';
+  rCtx.fillRect(0, 0, size, size);
+
+  // Base warm architectural wide-plank oak floor
+  ctx.fillStyle = '#d4be9f';
+  ctx.fillRect(0, 0, size, size);
+
+  const plankRows = 8;
+  const plankH = size / plankRows;
+
+  for (let row = 0; row < plankRows; row++) {
+    const y0 = row * plankH;
+    const stagger = (row % 2 === 0 ? 0.18 : 0.62) * size;
+    const joints = [0, stagger, size];
+
+    for (let j = 0; j < joints.length - 1; j++) {
+      const x0 = joints[j];
+      const pw = joints[j + 1] - x0;
+      // Subtle board-to-board tonal variation
+      const toneShift = ((row * 3 + j * 5) % 7) - 3;
+      const r = 212 + toneShift * 4;
+      const g = 188 + toneShift * 4;
+      const b = 158 + toneShift * 3;
+      ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
+      ctx.fillRect(x0, y0, pw, plankH);
+
+      // Horizontal wood grain fibers along each floorboard
+      for (let f = 0; f < 55; f++) {
+        const fy = y0 + Math.random() * plankH;
+        const alpha = Math.random() * 0.14 + 0.03;
+        const dark = Math.random() > 0.35;
+        ctx.strokeStyle = dark
+          ? `rgba(88, 60, 36, ${alpha})`
+          : `rgba(252, 244, 232, ${alpha * 0.65})`;
+        ctx.lineWidth = Math.random() * 1.8 + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(x0, fy);
+        ctx.bezierCurveTo(
+          x0 + pw * 0.33,
+          fy + (Math.random() - 0.5) * 6,
+          x0 + pw * 0.66,
+          fy + (Math.random() - 0.5) * 6,
+          x0 + pw,
+          fy
+        );
+        ctx.stroke();
+
+        bCtx.strokeStyle = dark ? `rgba(42, 42, 42, ${alpha * 1.8})` : `rgba(205, 205, 205, ${alpha})`;
+        bCtx.lineWidth = 1.1;
+        bCtx.stroke();
+      }
+
+      // Vertical end-joint V-groove between boards
+      if (j > 0) {
+        ctx.fillStyle = 'rgba(58, 38, 22, 0.52)';
+        ctx.fillRect(x0 - 1.2, y0, 2.4, plankH);
+        bCtx.fillStyle = '#141414';
+        bCtx.fillRect(x0 - 1.5, y0, 3, plankH);
+        rCtx.fillStyle = '#c8c8c8';
+        rCtx.fillRect(x0 - 1.5, y0, 3, plankH);
+      }
+    }
+
+    // Horizontal plank seam V-groove + bevel highlight
+    ctx.fillStyle = 'rgba(52, 34, 20, 0.58)';
+    ctx.fillRect(0, y0, size, 2.4);
+    ctx.fillStyle = 'rgba(255, 248, 236, 0.24)';
+    ctx.fillRect(0, y0 + 2.4, size, 1.4);
+
+    bCtx.fillStyle = '#101010';
+    bCtx.fillRect(0, y0, size, 2.6);
+    bCtx.fillStyle = '#c6c6c6';
+    bCtx.fillRect(0, y0 + 2.6, size, 1.4);
+
+    rCtx.fillStyle = '#d0d0d0';
+    rCtx.fillRect(0, y0, size, 2.8);
+  }
+
+  const floorMap = new THREE.CanvasTexture(colorCv);
+  floorMap.wrapS = THREE.RepeatWrapping;
+  floorMap.wrapT = THREE.RepeatWrapping;
+  floorMap.repeat.set(7, 5);
+  floorMap.colorSpace = THREE.SRGBColorSpace;
+  floorMap.anisotropy = 8;
+
+  const floorBump = new THREE.CanvasTexture(bumpCv);
+  floorBump.wrapS = THREE.RepeatWrapping;
+  floorBump.wrapT = THREE.RepeatWrapping;
+  floorBump.repeat.set(7, 5);
+
+  const floorRoughness = new THREE.CanvasTexture(roughCv);
+  floorRoughness.wrapS = THREE.RepeatWrapping;
+  floorRoughness.wrapT = THREE.RepeatWrapping;
+  floorRoughness.repeat.set(7, 5);
+
+  // Smooth radial perimeter fade mask so the floor blends seamlessly into the room horizon with zero harsh cutoff line
+  const maskCv = document.createElement('canvas');
+  maskCv.width = 512;
+  maskCv.height = 512;
+  const mCtx = maskCv.getContext('2d')!;
+  mCtx.fillStyle = '#000000';
+  mCtx.fillRect(0, 0, 512, 512);
+  const radGrad = mCtx.createRadialGradient(256, 268, 55, 256, 268, 252);
+  radGrad.addColorStop(0, '#ffffff');
+  radGrad.addColorStop(0.46, '#ffffff');
+  radGrad.addColorStop(0.76, '#9c9c9c');
+  radGrad.addColorStop(0.92, '#2e2e2e');
+  radGrad.addColorStop(1, '#000000');
+  mCtx.fillStyle = radGrad;
+  mCtx.fillRect(0, 0, 512, 512);
+  const floorAlphaMask = new THREE.CanvasTexture(maskCv);
+
+  // Soft rectangular ambient-occlusion contact shadow underneath bookcase base
+  const rectShadCv = document.createElement('canvas');
+  rectShadCv.width = 256;
+  rectShadCv.height = 128;
+  const rsCtx = rectShadCv.getContext('2d')!;
+  rsCtx.clearRect(0, 0, 256, 128);
+  rsCtx.filter = 'blur(14px)';
+  rsCtx.fillStyle = 'rgba(0, 0, 0, 0.85)';
+  rsCtx.fillRect(26, 28, 204, 72);
+  const rectContactShadow = new THREE.CanvasTexture(rectShadCv);
+
+  // Soft circular contact shadow underneath cylindrical objects (like the silver wired trashcan!)
+  const discCv = document.createElement('canvas');
+  discCv.width = 128;
+  discCv.height = 128;
+  const dcCtx = discCv.getContext('2d')!;
+  const dg = dcCtx.createRadialGradient(64, 64, 8, 64, 64, 60);
+  dg.addColorStop(0, 'rgba(0, 0, 0, 0.62)');
+  dg.addColorStop(0.55, 'rgba(0, 0, 0, 0.32)');
+  dg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  dcCtx.fillStyle = dg;
+  dcCtx.fillRect(0, 0, 128, 128);
+  const discContactShadow = new THREE.CanvasTexture(discCv);
+
+  cachedFloorAssets = {
+    floorMap,
+    floorBump,
+    floorRoughness,
+    floorAlphaMask,
+    rectContactShadow,
+    discContactShadow
+  };
+  return cachedFloorAssets;
+}
+
+let cachedWireMeshAssets: {
+  wireMap: THREE.CanvasTexture;
+  wireAlpha: THREE.CanvasTexture;
+  wireBump: THREE.CanvasTexture;
+} | null = null;
+
+// High-resolution diamond cross-hatched brushed silver wire mesh texture for the 3D wastebasket!
+export function getSharedWireMeshAssets() {
+  if (cachedWireMeshAssets) return cachedWireMeshAssets;
+
+  const size = 512;
+  const colorCv = document.createElement('canvas');
+  colorCv.width = size;
+  colorCv.height = size;
+  const cCtx = colorCv.getContext('2d')!;
+  cCtx.fillStyle = '#dfe5ed';
+  cCtx.fillRect(0, 0, size, size);
+
+  const alphaCv = document.createElement('canvas');
+  alphaCv.width = size;
+  alphaCv.height = size;
+  const aCtx = alphaCv.getContext('2d')!;
+  aCtx.fillStyle = '#000000';
+  aCtx.fillRect(0, 0, size, size);
+
+  const bumpCv = document.createElement('canvas');
+  bumpCv.width = size;
+  bumpCv.height = size;
+  const bCtx = bumpCv.getContext('2d')!;
+  bCtx.fillStyle = '#202020';
+  bCtx.fillRect(0, 0, size, size);
+
+  // Tileable diagonal diamond wire lattice (N lines per tile so wrapS/wrapT seamlessly join at edges!)
+  const cells = 16;
+  const step = size / cells;
+
+  const strokeLattice = (
+    target: CanvasRenderingContext2D,
+    strokeA: string,
+    strokeB: string,
+    widthPx: number
+  ) => {
+    target.lineCap = 'square';
+    target.lineWidth = widthPx;
+
+    // +45 deg wires
+    target.strokeStyle = strokeA;
+    for (let k = -cells; k <= cells * 2; k++) {
+      const xStart = k * step;
+      target.beginPath();
+      target.moveTo(xStart, 0);
+      target.lineTo(xStart + size, size);
+      target.stroke();
+    }
+
+    // -45 deg crossing wires
+    target.strokeStyle = strokeB;
+    for (let k = -cells; k <= cells * 2; k++) {
+      const xStart = k * step;
+      target.beginPath();
+      target.moveTo(xStart, 0);
+      target.lineTo(xStart - size, size);
+      target.stroke();
+    }
+  };
+
+  // Alpha cutout mask (crisp open diamond holes so the fallen book is clearly visible inside!)
+  strokeLattice(aCtx, '#ffffff', '#ffffff', 5.2);
+
+  // Metallic wire shading (over/under weave contrast)
+  strokeLattice(cCtx, '#cfd6e0', '#eef3f8', 5.4);
+  strokeLattice(cCtx, '#ffffff', '#d8e0ea', 2.0);
+
+  // Cylindrical wire bump relief
+  strokeLattice(bCtx, '#bababa', '#e8e8e8', 5.2);
+  strokeLattice(bCtx, '#ffffff', '#ffffff', 2.0);
+
+  const wireMap = new THREE.CanvasTexture(colorCv);
+  wireMap.wrapS = THREE.RepeatWrapping;
+  wireMap.wrapT = THREE.RepeatWrapping;
+  wireMap.repeat.set(9, 4);
+  wireMap.colorSpace = THREE.SRGBColorSpace;
+  wireMap.anisotropy = 8;
+
+  const wireAlpha = new THREE.CanvasTexture(alphaCv);
+  wireAlpha.wrapS = THREE.RepeatWrapping;
+  wireAlpha.wrapT = THREE.RepeatWrapping;
+  wireAlpha.repeat.set(9, 4);
+  wireAlpha.anisotropy = 8;
+
+  const wireBump = new THREE.CanvasTexture(bumpCv);
+  wireBump.wrapS = THREE.RepeatWrapping;
+  wireBump.wrapT = THREE.RepeatWrapping;
+  wireBump.repeat.set(9, 4);
+
+  cachedWireMeshAssets = { wireMap, wireAlpha, wireBump };
+  return cachedWireMeshAssets;
+}
+
+let cachedCrumpledPaperAssets: {
+  paperMap: THREE.CanvasTexture;
+  paperBump: THREE.CanvasTexture;
+} | null = null;
+
+// Crisp matte notebook / torn book-page texture with faint ruled lines, ink notes & crease shadows for 3D crumpled paper balls
+export function getSharedCrumpledPaperAssets() {
+  if (cachedCrumpledPaperAssets) return cachedCrumpledPaperAssets;
+
+  const size = 256;
+  const colorCv = document.createElement('canvas');
+  colorCv.width = size;
+  colorCv.height = size;
+  const ctx = colorCv.getContext('2d')!;
+
+  const bumpCv = document.createElement('canvas');
+  bumpCv.width = size;
+  bumpCv.height = size;
+  const bCtx = bumpCv.getContext('2d')!;
+
+  ctx.fillStyle = '#f2eadb';
+  ctx.fillRect(0, 0, size, size);
+
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, size, size);
+
+  // Faint ruled notebook / printed text lines so you recognize it as discarded written pages
+  ctx.strokeStyle = 'rgba(110, 124, 138, 0.22)';
+  ctx.lineWidth = 1.2;
+  for (let y = 16; y < size; y += 18) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(size, y);
+    ctx.stroke();
+
+    // Little broken ink scribble strokes along some lines
+    if (y % 36 === 16) {
+      ctx.fillStyle = 'rgba(42, 36, 30, 0.30)';
+      for (let x = 14; x < size - 24; x += 22) {
+        const w = 8 + ((x * 7 + y) % 11);
+        ctx.fillRect(x, y - 5, w, 2.0);
+      }
+    }
+  }
+
+  // Sharp criss-crossing paper fold crease lines in both color & bump
+  for (let i = 0; i < 34; i++) {
+    const x0 = Math.random() * size;
+    const y0 = Math.random() * size;
+    const ang = Math.random() * Math.PI * 2;
+    const len = 50 + Math.random() * 130;
+    const x1 = x0 + Math.cos(ang) * len;
+    const y1 = y0 + Math.sin(ang) * len;
+
+    ctx.strokeStyle = i % 2 === 0 ? 'rgba(92, 76, 56, 0.22)' : 'rgba(255, 253, 248, 0.45)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+
+    bCtx.strokeStyle = i % 2 === 0 ? '#323232' : '#d8d8d8';
+    bCtx.lineWidth = 2.2;
+    bCtx.beginPath();
+    bCtx.moveTo(x0, y0);
+    bCtx.lineTo(x1, y1);
+    bCtx.stroke();
+  }
+
+  const paperMap = new THREE.CanvasTexture(colorCv);
+  paperMap.wrapS = THREE.RepeatWrapping;
+  paperMap.wrapT = THREE.RepeatWrapping;
+  paperMap.colorSpace = THREE.SRGBColorSpace;
+
+  const paperBump = new THREE.CanvasTexture(bumpCv);
+  paperBump.wrapS = THREE.RepeatWrapping;
+  paperBump.wrapT = THREE.RepeatWrapping;
+
+  cachedCrumpledPaperAssets = { paperMap, paperBump };
+  return cachedCrumpledPaperAssets;
+}
+
 let cachedBokehTex: THREE.CanvasTexture | null = null;
 export function getSharedBokehTexture(): THREE.CanvasTexture {
   if (cachedBokehTex) return cachedBokehTex;

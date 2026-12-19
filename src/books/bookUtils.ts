@@ -8,6 +8,10 @@ export const SHELF_THICKNESS = 0.22;
 export const SHELF_WIDTH = 13.2;
 export const BOOK_GAP = 0.03;
 
+export function getBookcaseFloorY(shelfCount: number): number {
+  return -((shelfCount - 1) / 2) * SHELF_HEIGHT_GAP - 1.67;
+}
+
 export interface ResolvedBookData {
   title: string;
   author: string;

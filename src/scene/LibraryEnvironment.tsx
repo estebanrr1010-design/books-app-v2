@@ -13,6 +13,7 @@ import {
 import {
   getLibraryPMREMEnvironment,
   getSharedBokehTexture,
+  getSharedFloorAssets,
   getSharedLightPoolTexture,
   getSharedWoodAssets
 } from './pbrAssets';
@@ -52,6 +53,9 @@ const LIGHT_BACK_TINT = new THREE.Color('#ad8b68');
 const DARK_TRIM_ACCENT = new THREE.Color('#8c6b4d');
 const LIGHT_TRIM_ACCENT = new THREE.Color('#9a7958');
 
+const DARK_FLOOR_TINT = new THREE.Color('#423022');
+const LIGHT_FLOOR_TINT = new THREE.Color('#ccb396');
+
 const LAMP_OFF_COLOR = new THREE.Color('#473d34');
 const PUCK_OFF_COLOR = new THREE.Color('#2c241d');
 const PUCK_ON_COLOR = new THREE.Color('#fff7df');
@@ -90,6 +94,7 @@ export function SceneThemeController({
 
 export function CameraController({
   isSelected,
+  isDeleting = false,
   isPickingPosition,
   isBrowseMode,
   isIdle,
@@ -102,6 +107,7 @@ export function CameraController({
   controlsRef
 }: {
   isSelected: boolean;
+  isDeleting?: boolean;
   isPickingPosition: boolean;
   isBrowseMode: boolean;
   isIdle: boolean;
@@ -117,6 +123,7 @@ export function CameraController({
   const dummy = useMemo(() => new THREE.Object3D(), []);
   const dummyRef = useRef(dummy);
   const wasSelected = useRef(false);
+  const wasDeleting = useRef(false);
   const wasBrowseMode = useRef(false);
   const wasIdle = useRef(false);
   const returningToNeutral = useRef(false);
@@ -223,6 +230,18 @@ export function CameraController({
   useFrame(({ camera }, delta) => {
     const dt = Math.min(delta, 0.05);
 
+    if (isDeleting) {
+      wasDeleting.current = true;
+      wasSelected.current = false;
+      returningToNeutral.current = false;
+      return;
+    }
+
+    if (wasDeleting.current) {
+      wasDeleting.current = false;
+      returningToNeutral.current = true;
+    }
+
     if (isPickingPosition) {
       camera.position.x = THREE.MathUtils.lerp(camera.position.x, 0, dt * 4);
       camera.position.y = THREE.MathUtils.lerp(camera.position.y, 0.1, dt * 4);
@@ -253,15 +272,15 @@ export function CameraController({
       }
     } else if (wasSelected.current) {
       camera.position.x = THREE.MathUtils.lerp(camera.position.x, 0, dt * 3.8);
-      camera.position.y = THREE.MathUtils.lerp(camera.position.y, 0.0, dt * 3.8);
-      camera.position.z = THREE.MathUtils.lerp(camera.position.z, 12.6, dt * 3.8);
+      camera.position.y = THREE.MathUtils.lerp(camera.position.y, 0.15, dt * 3.8);
+      camera.position.z = THREE.MathUtils.lerp(camera.position.z, 14.2, dt * 3.8);
 
       if (controlsRef.current) {
         controlsRef.current.target.lerp(VEC_ZERO, dt * 3.8);
         controlsRef.current.update();
       }
 
-      if (Math.abs(camera.position.z - 12.6) < 0.08 && Math.abs(camera.position.x) < 0.08) {
+      if (Math.abs(camera.position.z - 14.2) < 0.08 && Math.abs(camera.position.x) < 0.08) {
         wasSelected.current = false;
       }
     } else if (isBrowseMode && browsedTargetPos) {
@@ -324,15 +343,15 @@ export function CameraController({
         return;
       }
       camera.position.x = THREE.MathUtils.lerp(camera.position.x, 0, dt * 4.0);
-      camera.position.y = THREE.MathUtils.lerp(camera.position.y, 0.0, dt * 4.0);
-      camera.position.z = THREE.MathUtils.lerp(camera.position.z, 12.6, dt * 4.0);
+      camera.position.y = THREE.MathUtils.lerp(camera.position.y, 0.15, dt * 4.0);
+      camera.position.z = THREE.MathUtils.lerp(camera.position.z, 14.2, dt * 4.0);
 
       if (controlsRef.current) {
         controlsRef.current.target.lerp(VEC_ZERO, dt * 4.0);
         controlsRef.current.update();
       }
 
-      if (Math.abs(camera.position.z - 12.6) < 0.08 && Math.abs(camera.position.x) < 0.08) {
+      if (Math.abs(camera.position.z - 14.2) < 0.08 && Math.abs(camera.position.x) < 0.08) {
         returningToNeutral.current = false;
       }
     }
@@ -343,9 +362,11 @@ export function CameraController({
 
 export const DarkFocusCurtain = React.memo(function DarkFocusCurtain({
   active,
+  fastDismiss = false,
   themeProgressRef
 }: {
   active: boolean;
+  fastDismiss?: boolean;
   themeProgressRef: React.MutableRefObject<number>;
 }) {
   const meshRef = useRef<THREE.Mesh>(null!);
@@ -358,7 +379,8 @@ export const DarkFocusCurtain = React.memo(function DarkFocusCurtain({
 
     mat.color.lerpColors(DARK_CURTAIN, LIGHT_CURTAIN, themeProgressRef.current);
     const targetOpacity = active ? 0.94 : 0.0;
-    mat.opacity = THREE.MathUtils.lerp(mat.opacity, targetOpacity, dt * 5.5);
+    const fadeSpeed = !active && fastDismiss ? 18.0 : 5.5;
+    mat.opacity = THREE.MathUtils.lerp(mat.opacity, targetOpacity, dt * fadeSpeed);
     meshRef.current.visible = mat.opacity > 0.004;
   });
 
@@ -781,11 +803,11 @@ export const NeutralLibraryLightingRig = React.memo(function NeutralLibraryLight
         shadow-mapSize-width={isMobile ? 1024 : 2048}
         shadow-mapSize-height={isMobile ? 1024 : 2048}
         shadow-camera-near={1.0}
-        shadow-camera-far={24}
-        shadow-camera-left={-8.5}
-        shadow-camera-right={8.5}
-        shadow-camera-top={7.5}
-        shadow-camera-bottom={-7.5}
+        shadow-camera-far={28}
+        shadow-camera-left={-11}
+        shadow-camera-right={11}
+        shadow-camera-top={9}
+        shadow-camera-bottom={-9.5}
         shadow-bias={-0.0002}
       />
 
@@ -836,8 +858,8 @@ export const ArchitecturalBookcase = React.memo(function ArchitecturalBookcase({
   shelfCount: number;
   themeProgressRef: React.MutableRefObject<number>;
 }) {
-  const caseHeight = (shelfCount - 1) * SHELF_HEIGHT_GAP + 3.1;
   const assets = useMemo(() => getSharedWoodAssets(), []);
+  const floorAssets = useMemo(() => getSharedFloorAssets(), []);
 
   const woodMaterial = useMemo(() => {
     return new THREE.MeshPhysicalMaterial({
@@ -874,20 +896,50 @@ export const ArchitecturalBookcase = React.memo(function ArchitecturalBookcase({
     });
   }, [assets]);
 
+  const floorMaterial = useMemo(() => {
+    return new THREE.MeshPhysicalMaterial({
+      map: floorAssets.floorMap,
+      bumpMap: floorAssets.floorBump,
+      bumpScale: 0.026,
+      roughnessMap: floorAssets.floorRoughness,
+      alphaMap: floorAssets.floorAlphaMask,
+      transparent: true,
+      roughness: 0.56,
+      metalness: 0.02,
+      clearcoat: 0.18,
+      clearcoatRoughness: 0.44
+    });
+  }, [floorAssets]);
+
+  const plinthShadowMaterial = useMemo(() => {
+    return new THREE.MeshBasicMaterial({
+      map: floorAssets.rectContactShadow,
+      transparent: true,
+      opacity: 0.58,
+      depthWrite: false
+    });
+  }, [floorAssets]);
+
   const woodMatRef = useRef(woodMaterial);
   const backMatRef = useRef(backMaterial);
   const trimMatRef = useRef(trimMaterial);
+  const floorMatRef = useRef(floorMaterial);
+  const plinthShadowMatRef = useRef(plinthShadowMaterial);
 
   useEffect(() => {
     woodMatRef.current = woodMaterial;
     backMatRef.current = backMaterial;
     trimMatRef.current = trimMaterial;
+    floorMatRef.current = floorMaterial;
+    plinthShadowMatRef.current = plinthShadowMaterial;
     return () => {
       woodMaterial.dispose();
       backMaterial.dispose();
       trimMaterial.dispose();
+      floorMaterial.dispose();
+      plinthShadowMaterial.dispose();
     };
-  }, [woodMaterial, backMaterial, trimMaterial]);
+  }, [woodMaterial, backMaterial, trimMaterial, floorMaterial, plinthShadowMaterial]);
 
   useFrame(() => {
     const p = themeProgressRef.current;
@@ -895,19 +947,35 @@ export const ArchitecturalBookcase = React.memo(function ArchitecturalBookcase({
     woodMatRef.current.roughness = THREE.MathUtils.lerp(0.42, 0.50, p);
     backMatRef.current.color.lerpColors(DARK_BACK_TINT, LIGHT_BACK_TINT, p);
     trimMatRef.current.color.lerpColors(DARK_TRIM_ACCENT, LIGHT_TRIM_ACCENT, p);
+    floorMatRef.current.color.lerpColors(DARK_FLOOR_TINT, LIGHT_FLOOR_TINT, p);
+    plinthShadowMatRef.current.opacity = THREE.MathUtils.lerp(0.68, 0.34, p);
   });
 
   const topY = ((shelfCount - 1) / 2) * SHELF_HEIGHT_GAP + 1.65;
   const bottomY = -((shelfCount - 1) / 2) * SHELF_HEIGHT_GAP - 1.45;
+  const midCaseY = (topY + bottomY) / 2;
+  const exactCaseSpan = topY - bottomY;
+  const floorY = bottomY - 0.22;
 
   return (
     <group>
-      <mesh position={[0, 0, -SHELF_DEPTH / 2 - 0.08]} material={backMaterial} receiveShadow>
-        <planeGeometry args={[SHELF_WIDTH + 16, (shelfCount + 6) * SHELF_HEIGHT_GAP + 18]} />
+      {/* Grounded Wide-Plank Hardwood Floor beneath the bookcase */}
+      <mesh
+        position={[0, floorY, 2.2]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        material={floorMaterial}
+        receiveShadow
+      >
+        <planeGeometry args={[46, 34]} />
       </mesh>
 
-      <mesh position={[0, topY + 4.5, -SHELF_DEPTH / 2 + 0.12]} material={woodMaterial} receiveShadow>
-        <boxGeometry args={[SHELF_WIDTH + 0.72, 8.8, 0.35]} />
+      {/* Soft Ambient-Occlusion Contact Shadow anchoring the bookcase base plinth onto the floor */}
+      <mesh
+        position={[0, floorY + 0.005, 0.12]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        material={plinthShadowMaterial}
+      >
+        <planeGeometry args={[SHELF_WIDTH + 2.2, SHELF_DEPTH + 1.6]} />
       </mesh>
 
       {Array.from({ length: shelfCount }).map((_, i) => {
@@ -959,22 +1027,24 @@ export const ArchitecturalBookcase = React.memo(function ArchitecturalBookcase({
         </mesh>
       </group>
 
+      {/* Self-contained left & right side walls trimmed cleanly between base plinth and top crown */}
       {[-1, 1].map((side) => {
         const xPos = side * (SHELF_WIDTH / 2 + SHELF_THICKNESS / 2);
         return (
-          <group key={side} position={[xPos, 0, 0]}>
+          <group key={side} position={[xPos, midCaseY, 0]}>
             <mesh material={woodMaterial} castShadow receiveShadow>
-              <boxGeometry args={[SHELF_THICKNESS, caseHeight + 6, SHELF_DEPTH]} />
+              <boxGeometry args={[SHELF_THICKNESS, exactCaseSpan + 0.14, SHELF_DEPTH]} />
             </mesh>
-            <mesh position={[0, 0, SHELF_DEPTH / 2 + 0.03]} material={woodMaterial} castShadow receiveShadow>
-              <boxGeometry args={[SHELF_THICKNESS + 0.08, caseHeight + 6.12, 0.06]} />
+            <mesh position={[0, 0, SHELF_DEPTH / 2 + 0.03]} material={trimMaterial} castShadow receiveShadow>
+              <boxGeometry args={[SHELF_THICKNESS + 0.08, exactCaseSpan + 0.16, 0.06]} />
             </mesh>
           </group>
         );
       })}
 
-      <mesh position={[0, 0, -SHELF_DEPTH / 2 + 0.08]} material={backMaterial} receiveShadow>
-        <boxGeometry args={[SHELF_WIDTH + 0.1, caseHeight - 0.1, 0.14]} />
+      {/* Interior backpanel covering ONLY the backside of the bookshelf */}
+      <mesh position={[0, midCaseY, -SHELF_DEPTH / 2 + 0.07]} material={backMaterial} castShadow receiveShadow>
+        <boxGeometry args={[SHELF_WIDTH + 0.16, exactCaseSpan, 0.14]} />
       </mesh>
     </group>
   );

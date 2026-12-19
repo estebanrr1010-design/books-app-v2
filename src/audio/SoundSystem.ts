@@ -630,6 +630,107 @@ export class SoundSystem {
     osc.start(now);
     osc.stop(now + 0.052);
   }
+
+  public playTrashcanSlide(isExit = false) {
+    this.resume();
+    if (!this.canPlaySfx() || !this.whooshBuffer) return;
+    const now = this.ctx!.currentTime;
+    const dur = isExit ? 0.30 : 0.36;
+
+    const src = this.ctx!.createBufferSource();
+    src.buffer = this.whooshBuffer;
+
+    const filter = this.ctx!.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(isExit ? 410 : 330, now);
+    filter.frequency.exponentialRampToValueAtTime(isExit ? 760 : 510, now + dur * 0.7);
+    filter.Q.value = 2.0;
+
+    const gain = this.ctx!.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.11, now + 0.05);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxMasterGain!);
+    src.onended = () => {
+      src.disconnect();
+      filter.disconnect();
+      gain.disconnect();
+    };
+    src.start(now);
+    src.stop(now + dur + 0.02);
+  }
+
+  public playWireTrashcanCatch() {
+    this.resume();
+    if (!this.canPlaySfx()) return;
+    const now = this.ctx!.currentTime;
+
+    const thudOsc = this.ctx!.createOscillator();
+    const thudGain = this.ctx!.createGain();
+    thudOsc.type = 'triangle';
+    thudOsc.frequency.setValueAtTime(135, now);
+    thudOsc.frequency.exponentialRampToValueAtTime(44, now + 0.16);
+    thudGain.gain.setValueAtTime(0.24, now);
+    thudGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.18);
+    thudOsc.connect(thudGain);
+    thudGain.connect(this.sfxMasterGain!);
+    thudOsc.onended = () => {
+      thudOsc.disconnect();
+      thudGain.disconnect();
+    };
+    thudOsc.start(now);
+    thudOsc.stop(now + 0.19);
+
+    const ringFreqs = [830, 1310, 1960, 2690];
+    ringFreqs.forEach((freq, idx) => {
+      const t = now + idx * 0.008;
+      const osc = this.ctx!.createOscillator();
+      const gain = this.ctx!.createGain();
+      osc.type = idx % 2 === 0 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.96, t + 0.22);
+      gain.gain.setValueAtTime(0.05 / (idx + 1), t);
+      gain.gain.exponentialRampToValueAtTime(0.0002, t + 0.24);
+      osc.connect(gain);
+      gain.connect(this.sfxMasterGain!);
+      osc.onended = () => {
+        osc.disconnect();
+        gain.disconnect();
+      };
+      osc.start(t);
+      osc.stop(t + 0.26);
+    });
+
+    // Crisp crumpled-paper rustle burst when the falling book scatters the paper balls inside
+    if (this.crispPageBuffer) {
+      const pSrc = this.ctx!.createBufferSource();
+      pSrc.buffer = this.crispPageBuffer;
+      pSrc.playbackRate.value = 1.25;
+
+      const hp = this.ctx!.createBiquadFilter();
+      hp.type = 'bandpass';
+      hp.frequency.setValueAtTime(1850, now + 0.01);
+      hp.Q.value = 1.1;
+
+      const pGain = this.ctx!.createGain();
+      pGain.gain.setValueAtTime(0.0001, now + 0.01);
+      pGain.gain.linearRampToValueAtTime(0.14, now + 0.035);
+      pGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.20);
+
+      pSrc.connect(hp);
+      hp.connect(pGain);
+      pGain.connect(this.sfxMasterGain!);
+      pSrc.onended = () => {
+        pSrc.disconnect();
+        hp.disconnect();
+        pGain.disconnect();
+      };
+      pSrc.start(now + 0.01);
+    }
+  }
 }
 
 export const audioManager = new SoundSystem();
