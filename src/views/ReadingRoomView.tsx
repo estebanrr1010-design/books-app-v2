@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import type { BookPageEntry, ReadingStatus, SavedBook } from '../db';
+import type { BookPageEntry, BookReadingSession, ReadingStatus, SavedBook } from '../db';
 import {
   getBookDimensions,
   getBookHue,
@@ -11,14 +11,55 @@ import {
 import { audioManager } from '../audio/SoundSystem';
 import { TypesetBookPageView } from '../components/OpenBookStudio';
 
-type SubViewMode = 'covers' | 'spectrum' | 'commonplace';
+type SubViewMode = 'covers' | 'commonplace' | 'spectrum';
 type SortMode = 'recent' | 'rating' | 'pages' | 'title' | 'shelf';
 type FilterMode = 'all' | 'with-pages' | 'hardcover' | ReadingStatus;
-type SpectrumSort = 'color' | 'height' | 'pages' | 'rating';
+type SpectrumSort = 'color' | 'time' | 'height' | 'pages' | 'rating';
+
+function toLocalDateKey(ts: number): string {
+  const d = new Date(ts);
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function daysAgoDateKey(daysAgo: number): string {
+  const d = new Date();
+  d.setHours(12, 0, 0, 0);
+  d.setDate(d.getDate() - daysAgo);
+  return toLocalDateKey(d.getTime());
+}
+
+function formatFriendlyDateKey(dateKey: string): string {
+  const todayKey = daysAgoDateKey(0);
+  const yesterdayKey = daysAgoDateKey(1);
+  if (dateKey === todayKey) return 'Today';
+  if (dateKey === yesterdayKey) return 'Yesterday';
+  const [y, m, d] = dateKey.split('-').map(Number);
+  if (!y || !m || !d) return dateKey;
+  const dt = new Date(y, m - 1, d);
+  return dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+function formatDurationHuman(totalSec: number): string {
+  const sec = Math.max(0, Math.round(totalSec));
+  if (sec === 0) return '0m';
+  if (sec < 60) return `${sec}s`;
+  const totalMin = Math.floor(sec / 60);
+  const remSec = sec % 60;
+  const hrs = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  if (hrs > 0) {
+    return mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`;
+  }
+  return remSec > 0 && totalMin < 10 ? `${totalMin}m ${remSec}s` : `${totalMin}m`;
+}
 
 export function ReadingRoomView({
   books,
   entries,
+  readingSessions,
   shelfName,
   unseenSavedCount,
   onMarkSavedPagesSeen,
@@ -27,10 +68,13 @@ export function ReadingRoomView({
   isMobile,
   onInspectOnShelf,
   onOpenBookReader,
+  onStartBookTimer,
+  onAddManualReadingTime,
   onAddBookClick
 }: {
   books: SavedBook[];
   entries: BookPageEntry[];
+  readingSessions: BookReadingSession[];
   shelfName?: string;
   unseenSavedCount: number;
   onMarkSavedPagesSeen: () => void;
@@ -39,6 +83,8 @@ export function ReadingRoomView({
   isMobile: boolean;
   onInspectOnShelf: (bookId: number) => void;
   onOpenBookReader: (bookId: number, entryIndex?: number) => void;
+  onStartBookTimer: (bookId: number) => void;
+  onAddManualReadingTime: (bookId: number, durationMinutes: number, dateKey: string) => void;
   onAddBookClick: () => void;
 }) {
   const [subView, setSubView] = useState<SubViewMode>('covers');
@@ -48,6 +94,9 @@ export function ReadingRoomView({
   const [spectrumSort, setSpectrumSort] = useState<SpectrumSort>('color');
   const [selectedSpectrumId, setSelectedSpectrumId] = useState<number | null>(null);
   const [failedCoverIds, setFailedCoverIds] = useState<Record<number, boolean>>({});
+  const [isAddTimeOpen, setIsAddTimeOpen] = useState(false);
+  const [manualMinutes, setManualMinutes] = useState<number>(25);
+  const [manualDateKey, setManualDateKey] = useState<string>(() => daysAgoDateKey(0));
   const [expandedEntry, setExpandedEntry] = useState<{
     entry: BookPageEntry;
     book: SavedBook;
@@ -127,9 +176,69 @@ export function ReadingRoomView({
     });
   }, [books, searchQuery, filterMode, sortMode, entriesByBook]);
 
+  const statsByBookId = useMemo(() => {
+    const map = new Map<
+      number,
+      {
+        totalSeconds: number;
+        sessionCount: number;
+        longestSeconds: number;
+        avgSeconds: number;
+        daysMap: Map<string, number>;
+        uniqueDaysCount: number;
+        lastPickedUpKey: string | null;
+        sessions: BookReadingSession[];
+      }
+    >();
+
+    for (const b of books) {
+      if (b.id === undefined) continue;
+      const list = readingSessions
+        .filter((s) => s.bookId === b.id)
+        .sort((a, c) => c.dateKey.localeCompare(a.dateKey) || c.createdAt - a.createdAt);
+
+      let totalSeconds = 0;
+      let longestSeconds = 0;
+      const daysMap = new Map<string, number>();
+
+      for (const s of list) {
+        totalSeconds += s.durationSeconds;
+        if (s.durationSeconds > longestSeconds) longestSeconds = s.durationSeconds;
+        daysMap.set(s.dateKey, (daysMap.get(s.dateKey) || 0) + s.durationSeconds);
+      }
+
+      const sortedDateKeys = Array.from(daysMap.keys()).sort((a, c) => c.localeCompare(a));
+      map.set(b.id, {
+        totalSeconds,
+        sessionCount: list.length,
+        longestSeconds,
+        avgSeconds: list.length > 0 ? Math.round(totalSeconds / list.length) : 0,
+        daysMap,
+        uniqueDaysCount: daysMap.size,
+        lastPickedUpKey: sortedDateKeys[0] ?? null,
+        sessions: list
+      });
+    }
+
+    return map;
+  }, [books, readingSessions]);
+
+  const last28Days = useMemo(() => {
+    return Array.from({ length: 28 }, (_, idx) => {
+      const daysAgo = 27 - idx;
+      const key = daysAgoDateKey(daysAgo);
+      return { key, label: formatFriendlyDateKey(key), daysAgo };
+    });
+  }, []);
+
   const spectrumBooks = useMemo(() => {
     const arr = [...books];
     arr.sort((a, b) => {
+      if (spectrumSort === 'time') {
+        const ta = (a.id !== undefined && statsByBookId.get(a.id)?.totalSeconds) || 0;
+        const tb = (b.id !== undefined && statsByBookId.get(b.id)?.totalSeconds) || 0;
+        return tb - ta;
+      }
       if (spectrumSort === 'color') {
         return getBookHue(a.extractedColor || a.color) - getBookHue(b.extractedColor || b.color);
       }
@@ -142,7 +251,7 @@ export function ReadingRoomView({
       return (b.rating || 0) - (a.rating || 0);
     });
     return arr;
-  }, [books, spectrumSort]);
+  }, [books, spectrumSort, statsByBookId]);
 
   const filteredEntries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -271,8 +380,8 @@ export function ReadingRoomView({
             {(
               [
                 { id: 'covers', label: 'Cover Table' },
-                { id: 'spectrum', label: 'Spine Spectrum' },
-                { id: 'commonplace', label: 'Saved Pages' }
+                { id: 'commonplace', label: 'Saved Pages' },
+                { id: 'spectrum', label: 'Spine Spectrum' }
               ] as Array<{ id: SubViewMode; label: string }>
             ).map((tab) => {
               const active = subView === tab.id;
@@ -450,6 +559,7 @@ export function ReadingRoomView({
                 }}
               >
                 <option value="color">By Color</option>
+                <option value="time">By Reading Time</option>
                 <option value="height">By Height</option>
                 <option value="pages">By Thickness</option>
                 <option value="rating">By Rating</option>
@@ -734,6 +844,8 @@ export function ReadingRoomView({
                   const foil = getFoilColors(bg, book.foilStyle || 'auto');
                   const isChosen = activeSpectrumBook?.id === book.id;
                   const hasPages = book.id !== undefined && (entriesByBook.get(book.id)?.length || 0) > 0;
+                  const bStats = book.id !== undefined ? statsByBookId.get(book.id) : undefined;
+                  const hasReadTime = (bStats?.totalSeconds || 0) > 0;
 
                   return (
                     <div
@@ -741,8 +853,9 @@ export function ReadingRoomView({
                       onClick={() => {
                         audioManager.playSpineTick();
                         setSelectedSpectrumId(book.id ?? null);
+                        setIsAddTimeOpen(false);
                       }}
-                      title={`${book.title} — ${book.author}`}
+                      title={`${book.title} — ${book.author}${hasReadTime ? ` · ${formatDurationHuman(bStats?.totalSeconds || 0)} read` : ''}`}
                       style={{
                         width: wPx,
                         height: hPx,
@@ -783,6 +896,20 @@ export function ReadingRoomView({
                         </div>
                       )}
 
+                      {hasReadTime && (
+                        <div
+                          style={{
+                            position: 'absolute',
+                            top: 0,
+                            left: 5,
+                            width: 5,
+                            height: 14,
+                            background: '#d9a962',
+                            borderRadius: '0 0 2px 2px'
+                          }}
+                        />
+                      )}
+
                       {hasPages && (
                         <div
                           style={{
@@ -812,77 +939,516 @@ export function ReadingRoomView({
               />
             </div>
 
-            {activeSpectrumBook && (
-              <div
-                style={{
-                  background: cardBg,
-                  border: cardBorder,
-                  borderRadius: 18,
-                  padding: isMobile ? 14 : 18,
-                  display: 'flex',
-                  gap: 14,
-                  alignItems: 'center'
-                }}
-              >
-                {getInstantCoverSrc(activeSpectrumBook) && (
-                  <img
-                    src={getInstantCoverSrc(activeSpectrumBook)}
-                    alt=""
-                    decoding="async"
-                    style={{ width: 54, height: 80, objectFit: 'cover', borderRadius: 6, flexShrink: 0 }}
-                  />
-                )}
-                <div style={{ flex: 1, overflow: 'hidden' }}>
+            {activeSpectrumBook && (() => {
+              const activeStats =
+                (activeSpectrumBook.id !== undefined && statsByBookId.get(activeSpectrumBook.id)) || {
+                  totalSeconds: 0,
+                  sessionCount: 0,
+                  longestSeconds: 0,
+                  avgSeconds: 0,
+                  daysMap: new Map<string, number>(),
+                  uniqueDaysCount: 0,
+                  lastPickedUpKey: null,
+                  sessions: []
+                };
+
+              return (
+                <div
+                  style={{
+                    background: cardBg,
+                    border: cardBorder,
+                    borderRadius: 22,
+                    padding: isMobile ? 15 : 22,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 18,
+                    boxShadow: isLight
+                      ? '0 10px 28px rgba(70, 52, 30, 0.07)'
+                      : '0 16px 36px rgba(0, 0, 0, 0.45)'
+                  }}
+                >
+                  {/* Header Row: Selected Book Cover & Info + Timer / Add Time / Reader / 3D Shelf */}
                   <div
                     style={{
-                      fontSize: 15.5,
-                      fontWeight: 700,
-                      color: primaryText,
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis'
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 14
                     }}
                   >
-                    {activeSpectrumBook.title}
+                    <div style={{ display: 'flex', gap: 14, alignItems: 'center', minWidth: 0, flex: 1 }}>
+                      {getInstantCoverSrc(activeSpectrumBook) ? (
+                        <img
+                          src={getInstantCoverSrc(activeSpectrumBook)}
+                          alt=""
+                          decoding="async"
+                          style={{
+                            width: 54,
+                            height: 80,
+                            objectFit: 'cover',
+                            borderRadius: 7,
+                            flexShrink: 0
+                          }}
+                        />
+                      ) : (
+                        <div
+                          style={{
+                            width: 52,
+                            height: 78,
+                            borderRadius: 7,
+                            background:
+                              activeSpectrumBook.extractedColor ||
+                              activeSpectrumBook.color ||
+                              '#4a372c',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            color: '#f5f0e8',
+                            fontSize: 10,
+                            fontWeight: 700,
+                            textAlign: 'center',
+                            padding: 6,
+                            flexShrink: 0
+                          }}
+                        >
+                          {activeSpectrumBook.title.split(' ').slice(0, 2).join(' ')}
+                        </div>
+                      )}
+
+                      <div style={{ overflow: 'hidden' }}>
+                        <div
+                          style={{
+                            fontSize: isMobile ? 16 : 17.5,
+                            fontWeight: 700,
+                            color: primaryText,
+                            lineHeight: 1.25,
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis'
+                          }}
+                        >
+                          {activeSpectrumBook.title}
+                        </div>
+                        <div style={{ fontSize: 12.5, color: secondaryText, marginTop: 3 }}>
+                          {activeSpectrumBook.author} · {activeSpectrumBook.pageCount || 300} p ·{' '}
+                          <span style={{ color: isLight ? '#b07d2b' : '#d9a962' }}>
+                            {'★'.repeat(activeSpectrumBook.rating)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                      <button
+                        onClick={() =>
+                          activeSpectrumBook.id !== undefined &&
+                          onStartBookTimer(activeSpectrumBook.id)
+                        }
+                        style={{
+                          height: 38,
+                          padding: '0 14px',
+                          borderRadius: 11,
+                          border: '1px solid rgba(132, 169, 140, 0.48)',
+                          background: isLight ? '#2b4734' : 'rgba(132, 169, 140, 0.22)',
+                          color: '#edf5ef',
+                          fontSize: 12.5,
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 7
+                        }}
+                      >
+                        <svg
+                          width="15"
+                          height="15"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.1"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          <line x1="10" y1="2" x2="14" y2="2" />
+                          <line x1="12" y1="2" x2="12" y2="5" />
+                          <circle cx="12" cy="13.5" r="8" />
+                          <polyline points="12 9.5 12 13.5 14.8 15.2" />
+                        </svg>
+                        <span>Start Timer</span>
+                      </button>
+
+                      <button
+                        onClick={() => {
+                          audioManager.playButtonHum();
+                          setIsAddTimeOpen((v) => !v);
+                        }}
+                        style={{
+                          height: 38,
+                          padding: '0 13px',
+                          borderRadius: 11,
+                          border: cardBorder,
+                          background: isLight
+                            ? 'rgba(42, 34, 25, 0.07)'
+                            : 'rgba(255, 248, 240, 0.08)',
+                          color: primaryText,
+                          fontSize: 12.5,
+                          fontWeight: 600,
+                          cursor: 'pointer'
+                        }}
+                      >
+                        {isAddTimeOpen ? '✕ Cancel' : '+ Add Time'}
+                      </button>
+
+                      <button
+                        onClick={() =>
+                          activeSpectrumBook.id !== undefined &&
+                          onOpenBookReader(activeSpectrumBook.id, 0)
+                        }
+                        title="Open Saved Pages"
+                        style={{
+                          width: 38,
+                          height: 38,
+                          borderRadius: 11,
+                          border: '1px solid rgba(132, 169, 140, 0.4)',
+                          background: 'rgba(132, 169, 140, 0.16)',
+                          cursor: 'pointer',
+                          fontSize: 16
+                        }}
+                      >
+                        📖
+                      </button>
+
+                      <button
+                        onClick={() =>
+                          activeSpectrumBook.id !== undefined &&
+                          onInspectOnShelf(activeSpectrumBook.id)
+                        }
+                        title="Locate on 3D Shelf"
+                        style={{
+                          width: 38,
+                          height: 38,
+                          borderRadius: 11,
+                          border: cardBorder,
+                          background: isLight
+                            ? 'rgba(42, 34, 25, 0.06)'
+                            : 'rgba(255, 248, 240, 0.07)',
+                          cursor: 'pointer',
+                          fontSize: 16
+                        }}
+                      >
+                        🪵
+                      </button>
+                    </div>
                   </div>
-                  <div style={{ fontSize: 12, color: secondaryText, marginTop: 2 }}>
-                    {activeSpectrumBook.author} · {activeSpectrumBook.pageCount || 300} p
+
+                  {/* Inline Manual "+ Add Time" Drawer */}
+                  {isAddTimeOpen && activeSpectrumBook.id !== undefined && (
+                    <div
+                      style={{
+                        padding: isMobile ? 12 : 14,
+                        borderRadius: 15,
+                        background: isLight
+                          ? 'rgba(42, 34, 25, 0.05)'
+                          : 'rgba(255, 248, 240, 0.045)',
+                        border: cardBorder,
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10
+                      }}
+                    >
+                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: secondaryText }}>
+                          Quick log:
+                        </span>
+                        {[15, 30, 45, 60].map((preset) => (
+                          <button
+                            key={preset}
+                            onClick={() => setManualMinutes(preset)}
+                            style={{
+                              padding: '5px 10px',
+                              borderRadius: 8,
+                              border: cardBorder,
+                              background:
+                                manualMinutes === preset
+                                  ? 'rgba(132, 169, 140, 0.28)'
+                                  : 'transparent',
+                              color: primaryText,
+                              fontSize: 12,
+                              fontWeight: 600,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            +{preset}m
+                          </button>
+                        ))}
+                      </div>
+
+                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                        <input
+                          type="number"
+                          min={1}
+                          max={720}
+                          value={manualMinutes}
+                          onChange={(e) => setManualMinutes(Number(e.target.value) || 1)}
+                          style={{
+                            width: 68,
+                            padding: '6px 8px',
+                            borderRadius: 9,
+                            border: cardBorder,
+                            background: isLight ? '#fffdf9' : '#181411',
+                            color: primaryText,
+                            fontSize: 12.5,
+                            fontWeight: 600
+                          }}
+                        />
+                        <span style={{ fontSize: 12, color: secondaryText }}>min on</span>
+                        <input
+                          type="date"
+                          value={manualDateKey}
+                          onChange={(e) => setManualDateKey(e.target.value)}
+                          style={{
+                            padding: '6px 9px',
+                            borderRadius: 9,
+                            border: cardBorder,
+                            background: isLight ? '#fffdf9' : '#181411',
+                            color: primaryText,
+                            fontSize: 12
+                          }}
+                        />
+                        <button
+                          onClick={() => {
+                            onAddManualReadingTime(
+                              activeSpectrumBook.id!,
+                              manualMinutes,
+                              manualDateKey
+                            );
+                            setIsAddTimeOpen(false);
+                          }}
+                          style={{
+                            padding: '7px 14px',
+                            borderRadius: 9,
+                            border: 'none',
+                            background: isLight ? '#241f1b' : '#e8dfd3',
+                            color: isLight ? '#f5f0e8' : '#1b1714',
+                            fontSize: 12,
+                            fontWeight: 700,
+                            cursor: 'pointer'
+                          }}
+                        >
+                          Save Time
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 4 Key Reading Progress Statistics Cards */}
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)',
+                      gap: 10
+                    }}
+                  >
+                    <div
+                      style={{
+                        padding: '12px 14px',
+                        borderRadius: 14,
+                        background: isLight
+                          ? 'rgba(42, 34, 25, 0.045)'
+                          : 'rgba(255, 248, 240, 0.035)',
+                        border: cardBorder
+                      }}
+                    >
+                      <div style={{ fontSize: 11, color: secondaryText, fontWeight: 600 }}>
+                        Total Time Read
+                      </div>
+                      <div style={{ fontSize: 21, fontWeight: 700, color: primaryText, marginTop: 4 }}>
+                        {formatDurationHuman(activeStats.totalSeconds)}
+                      </div>
+                    </div>
+
+                    <div
+                      style={{
+                        padding: '12px 14px',
+                        borderRadius: 14,
+                        background: isLight
+                          ? 'rgba(42, 34, 25, 0.045)'
+                          : 'rgba(255, 248, 240, 0.035)',
+                        border: cardBorder
+                      }}
+                    >
+                      <div style={{ fontSize: 11, color: secondaryText, fontWeight: 600 }}>
+                        Days Picked Up
+                      </div>
+                      <div style={{ fontSize: 21, fontWeight: 700, color: primaryText, marginTop: 4 }}>
+                        {activeStats.uniqueDaysCount}{' '}
+                        <span style={{ fontSize: 13, fontWeight: 500, color: secondaryText }}>
+                          {activeStats.uniqueDaysCount === 1 ? 'day' : 'days'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div
+                      style={{
+                        padding: '12px 14px',
+                        borderRadius: 14,
+                        background: isLight
+                          ? 'rgba(42, 34, 25, 0.045)'
+                          : 'rgba(255, 248, 240, 0.035)',
+                        border: cardBorder
+                      }}
+                    >
+                      <div style={{ fontSize: 11, color: secondaryText, fontWeight: 600 }}>
+                        Sessions · Avg
+                      </div>
+                      <div style={{ fontSize: 21, fontWeight: 700, color: primaryText, marginTop: 4 }}>
+                        {activeStats.sessionCount}{' '}
+                        <span style={{ fontSize: 12.5, fontWeight: 500, color: secondaryText }}>
+                          · {formatDurationHuman(activeStats.avgSeconds)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div
+                      style={{
+                        padding: '12px 14px',
+                        borderRadius: 14,
+                        background: isLight
+                          ? 'rgba(42, 34, 25, 0.045)'
+                          : 'rgba(255, 248, 240, 0.035)',
+                        border: cardBorder
+                      }}
+                    >
+                      <div style={{ fontSize: 11, color: secondaryText, fontWeight: 600 }}>
+                        Last Picked Up
+                      </div>
+                      <div style={{ fontSize: 18, fontWeight: 700, color: primaryText, marginTop: 6 }}>
+                        {activeStats.lastPickedUpKey
+                          ? formatFriendlyDateKey(activeStats.lastPickedUpKey)
+                          : 'Not yet'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Visual 28-Day Pickup Strip + Recent Reading Days Chips */}
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 10,
+                      padding: '14px 16px',
+                      borderRadius: 16,
+                      background: isLight
+                        ? 'rgba(42, 34, 25, 0.035)'
+                        : 'rgba(255, 248, 240, 0.025)',
+                      border: cardBorder
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: 6
+                      }}
+                    >
+                      <span style={{ fontSize: 12, fontWeight: 700, color: primaryText }}>
+                        Days Picked Up (Last 28 Days)
+                      </span>
+                      {activeStats.longestSeconds > 0 && (
+                        <span style={{ fontSize: 11, color: secondaryText }}>
+                          Longest session: {formatDurationHuman(activeStats.longestSeconds)}
+                        </span>
+                      )}
+                    </div>
+
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: isMobile ? 'repeat(14, 1fr)' : 'repeat(28, 1fr)',
+                        gap: 5
+                      }}
+                    >
+                      {last28Days.map((day) => {
+                        const sec = activeStats.daysMap.get(day.key) || 0;
+                        const intensity =
+                          sec <= 0 ? 0 : sec < 20 * 60 ? 0.38 : sec < 45 * 60 ? 0.68 : 0.96;
+
+                        return (
+                          <div
+                            key={day.key}
+                            title={`${day.label}: ${sec > 0 ? formatDurationHuman(sec) : 'No session'}`}
+                            style={{
+                              height: 22,
+                              borderRadius: 6,
+                              background:
+                                intensity === 0
+                                  ? isLight
+                                    ? 'rgba(42, 34, 25, 0.07)'
+                                    : 'rgba(255, 248, 240, 0.06)'
+                                  : `rgba(126, 173, 136, ${intensity})`,
+                              border:
+                                day.daysAgo === 0
+                                  ? '1.5px solid rgba(217, 169, 98, 0.85)'
+                                  : '1px solid transparent',
+                              transition: 'all 0.15s ease'
+                            }}
+                          />
+                        );
+                      })}
+                    </div>
+
+                    {activeStats.sessions.length > 0 ? (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7, marginTop: 4 }}>
+                        {activeStats.sessions.slice(0, 10).map((sess) => (
+                          <div
+                            key={sess.id}
+                            style={{
+                              padding: '5px 10px',
+                              borderRadius: 999,
+                              background: isLight
+                                ? 'rgba(42, 34, 25, 0.06)'
+                                : 'rgba(255, 248, 240, 0.06)',
+                              border: cardBorder,
+                              fontSize: 11.5,
+                              color: primaryText,
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 6
+                            }}
+                          >
+                            <span style={{ fontWeight: 600 }}>
+                              {formatFriendlyDateKey(sess.dateKey)}
+                            </span>
+                            <span style={{ opacity: 0.45 }}>·</span>
+                            <span
+                              style={{
+                                color: isLight ? '#2d5a3b' : '#a8cfb1',
+                                fontWeight: 700
+                              }}
+                            >
+                              {formatDurationHuman(sess.durationSeconds)}
+                            </span>
+                            <span style={{ fontSize: 10.5, color: secondaryText }}>
+                              ({sess.mode === 'manual' ? 'added' : sess.mode})
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: 12, color: secondaryText, marginTop: 2 }}>
+                        No reading sessions logged yet — tap <strong>Start Timer</strong> or{' '}
+                        <strong>+ Add Time</strong> above.
+                      </div>
+                    )}
                   </div>
                 </div>
-                <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
-                  <button
-                    onClick={() => activeSpectrumBook.id && onOpenBookReader(activeSpectrumBook.id, 0)}
-                    title="Open Book"
-                    style={{
-                      width: 38,
-                      height: 38,
-                      borderRadius: 11,
-                      border: '1px solid rgba(132, 169, 140, 0.4)',
-                      background: 'rgba(132, 169, 140, 0.18)',
-                      cursor: 'pointer',
-                      fontSize: 16
-                    }}
-                  >
-                    📖
-                  </button>
-                  <button
-                    onClick={() => activeSpectrumBook.id && onInspectOnShelf(activeSpectrumBook.id)}
-                    title="3D Shelf"
-                    style={{
-                      width: 38,
-                      height: 38,
-                      borderRadius: 11,
-                      border: cardBorder,
-                      background: 'rgba(255, 248, 240, 0.08)',
-                      cursor: 'pointer',
-                      fontSize: 16
-                    }}
-                  >
-                    🪵
-                  </button>
-                </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
         )}
 

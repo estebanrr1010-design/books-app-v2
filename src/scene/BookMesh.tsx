@@ -167,6 +167,7 @@ export interface BookMeshProps {
   isBrowseMode: boolean;
   isMobile: boolean;
   hasSelection: boolean;
+  keepShelfVisibleOnSelect?: boolean;
   placementMode: 'glide' | 'dpad';
   ghostNormPos: { x: number; y: number } | null;
   pointerPos: React.MutableRefObject<{ x: number; y: number }>;
@@ -199,6 +200,7 @@ export const BookMesh = React.memo(function BookMesh({
   isBrowseMode,
   isMobile,
   hasSelection,
+  keepShelfVisibleOnSelect = false,
   placementMode,
   ghostNormPos,
   pointerPos,
@@ -263,12 +265,14 @@ export const BookMesh = React.memo(function BookMesh({
 
   useEffect(() => {
     if (groupRef.current) {
-      // Disable raycasting on ALL books while placing/moving a book so clicks never select existing books on the shelf!
+      // Disable raycasting on ALL books while placing/moving, or on background books while one is selected!
+      const blockRaycast = isPlacing || isEditingOrAdding || (hasSelection && !isSelected);
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (groupRef.current as any).raycast =
-        isPlacing || isEditingOrAdding ? () => null : THREE.Mesh.prototype.raycast;
+      (groupRef.current as any).raycast = blockRaycast
+        ? () => null
+        : THREE.Mesh.prototype.raycast;
     }
-  }, [isPlacing, isEditingOrAdding]);
+  }, [isPlacing, isEditingOrAdding, hasSelection, isSelected]);
 
   useEffect(() => {
     if (!book.coverDataUrl && book.coverUrl) {
@@ -325,21 +329,12 @@ export const BookMesh = React.memo(function BookMesh({
 
     const bindingRoughness =
       effectiveFinish === 'cloth'
-        ? 0.74
+        ? 0.72
         : effectiveFinish === 'leather'
-        ? 0.44
+        ? 0.40
         : effectiveFinish === 'matte'
-        ? 0.68
-        : 0.26;
-
-    const bindingClearcoat =
-      effectiveFinish === 'glossy'
-        ? 0.62
-        : effectiveFinish === 'leather'
-        ? 0.26
-        : effectiveFinish === 'matte'
-        ? 0.05
-        : 0.04;
+        ? 0.66
+        : 0.22;
 
     const topBottomPageMat = new THREE.MeshStandardMaterial({
       map: sharedPages.topBottomMap,
@@ -371,35 +366,28 @@ export const BookMesh = React.memo(function BookMesh({
     );
     ownedTextures.push(spinePBR.map, spinePBR.metalnessMap, spinePBR.bumpMap);
 
-    let spineMat: THREE.MeshPhysicalMaterial;
+    let spineMat: THREE.MeshStandardMaterial;
     if (book.spineUrl) {
       const cachedSpineTex = persistentSpineTexCache.get(book.spineUrl) || null;
       // Always initialize map to cachedSpineTex or spinePBR.map so spine NEVER renders white!
-      spineMat = new THREE.MeshPhysicalMaterial({
+      spineMat = new THREE.MeshStandardMaterial({
         map: cachedSpineTex || spinePBR.map,
         color: '#ffffff',
         bumpMap: surfaceBump,
         bumpScale: surfaceBumpScale * 0.6,
         metalness: 0.03,
-        roughness: Math.max(0.45, bindingRoughness * 0.85),
-        clearcoat: 0.14,
-        clearcoatRoughness: 0.36,
+        roughness: Math.max(0.42, bindingRoughness * 0.85),
         transparent: false,
         depthWrite: true
       });
     } else {
-      spineMat = new THREE.MeshPhysicalMaterial({
+      spineMat = new THREE.MeshStandardMaterial({
         map: spinePBR.map,
         metalnessMap: spinePBR.metalnessMap,
         bumpMap: spinePBR.bumpMap,
         bumpScale: 0.018,
         metalness: 0.85,
-        roughness: Math.min(0.62, bindingRoughness),
-        clearcoat: bindingClearcoat * 0.6,
-        clearcoatRoughness: 0.28,
-        sheen: effectiveFinish === 'cloth' ? 0.35 : 0.0,
-        sheenRoughness: 0.65,
-        sheenColor: new THREE.Color('#fff5e6'),
+        roughness: Math.min(0.58, bindingRoughness),
         transparent: false,
         depthWrite: true
       });
@@ -415,16 +403,12 @@ export const BookMesh = React.memo(function BookMesh({
     );
     ownedTextures.push(backTex);
 
-    const backCoverMat = new THREE.MeshPhysicalMaterial({
+    const backCoverMat = new THREE.MeshStandardMaterial({
       map: backTex,
       bumpMap: surfaceBump,
       bumpScale: surfaceBumpScale,
       roughness: bindingRoughness,
       metalness: 0.03,
-      clearcoat: bindingClearcoat,
-      clearcoatRoughness: 0.24,
-      sheen: effectiveFinish === 'cloth' ? 0.28 : 0.0,
-      sheenRoughness: 0.65,
       transparent: false,
       depthWrite: true
     });
@@ -442,27 +426,23 @@ export const BookMesh = React.memo(function BookMesh({
     );
     ownedTextures.push(fallbackFrontTex);
 
-    const frontMat = new THREE.MeshPhysicalMaterial({
+    const frontMat = new THREE.MeshStandardMaterial({
       map: cachedCoverTex || fallbackFrontTex,
       color: '#ffffff',
       bumpMap: effectiveFinish === 'leather' ? leatherBump : paperBump,
       bumpScale: effectiveFinish === 'leather' ? 0.016 : 0.004,
-      roughness: effectiveFinish === 'matte' ? 0.68 : 0.46,
+      roughness: effectiveFinish === 'matte' ? 0.66 : 0.40,
       metalness: 0.01,
-      clearcoat: effectiveFinish === 'matte' ? 0.04 : 0.16,
-      clearcoatRoughness: 0.38,
       transparent: false,
       depthWrite: true
     });
 
-    const jacketTrimMat = new THREE.MeshPhysicalMaterial({
+    const jacketTrimMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(activeBaseColor).multiplyScalar(0.76),
       bumpMap: surfaceBump,
       bumpScale: surfaceBumpScale,
       roughness: bindingRoughness,
       metalness: 0.04,
-      clearcoat: bindingClearcoat * 0.5,
-      sheen: effectiveFinish === 'cloth' ? 0.35 : 0.0,
       side: THREE.DoubleSide,
       transparent: false,
       depthWrite: true
@@ -486,12 +466,10 @@ export const BookMesh = React.memo(function BookMesh({
       depthWrite: true
     });
 
-    const ribbonMat = new THREE.MeshPhysicalMaterial({
+    const ribbonMat = new THREE.MeshStandardMaterial({
       color: book.readingStatus === 'finished' ? '#7aa384' : '#9e3832',
-      roughness: 0.38,
-      metalness: 0.08,
-      sheen: 0.8,
-      sheenColor: new THREE.Color('#ffe0db'),
+      roughness: 0.42,
+      metalness: 0.06,
       side: THREE.DoubleSide,
       transparent: false,
       depthWrite: true
@@ -953,7 +931,8 @@ export const BookMesh = React.memo(function BookMesh({
       groupRef.current.rotation.z = THREE.MathUtils.lerp(groupRef.current.rotation.z, targetRotZ, dt * 7.0);
     }
 
-    const targetOpacity = hasSelection && !isSelected && !isPlacing ? 0.0 : 1.0;
+    const targetOpacity =
+      hasSelection && !isSelected && !isPlacing && !keepShelfVisibleOnSelect ? 0.0 : 1.0;
     for (let i = 0; i < materialBundle.all.length; i++) {
       const m = materialBundle.all[i];
       if (Math.abs(m.opacity - targetOpacity) > 0.002) {
@@ -981,6 +960,7 @@ export const BookMesh = React.memo(function BookMesh({
   return (
     <group
       ref={groupRef}
+      userData={{ isSelectedBook: isSelected }}
       onPointerOver={(e) => {
         if (isPlacing || isEditingOrAdding || book.id === undefined) return;
         e.stopPropagation();

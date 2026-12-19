@@ -44,6 +44,33 @@ import {
   TrashcanDeleteDirector,
   type TrashcanDeleteRunSpec
 } from './scene/TrashcanDeleteDirector';
+import {
+  ReadingTableDirector,
+  type ChronometerMode,
+  type ReadingTableSessionSpec,
+  type ReadingTableStage
+} from './scene/ReadingTableDirector';
+
+function toLocalDateKey(ts: number): string {
+  const d = new Date(ts);
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function formatChronometerDigits(totalSec: number): string {
+  const clamped = Math.max(0, Math.floor(totalSec));
+  const hrs = Math.floor(clamped / 3600);
+  const mins = Math.floor((clamped % 3600) / 60);
+  const secs = clamped % 60;
+  const mm = String(mins).padStart(2, '0');
+  const ss = String(secs).padStart(2, '0');
+  if (hrs > 0) {
+    return `${String(hrs).padStart(2, '0')}:${mm}:${ss}`;
+  }
+  return `${mm}:${ss}`;
+}
 
 type AppTab = 'shelf' | 'shelves' | 'reading-room';
 
@@ -157,10 +184,12 @@ function MainShelfApp() {
   const rawShelves = useLiveQuery(() => db.shelves.orderBy('createdAt').toArray());
   const rawBooks = useLiveQuery(() => db.books.toArray());
   const rawEntries = useLiveQuery(() => db.entries.orderBy('createdAt').toArray());
+  const rawSessions = useLiveQuery(() => db.sessions.orderBy('createdAt').toArray());
 
   const shelves = useMemo(() => rawShelves ?? [], [rawShelves]);
   const allBooks = useMemo(() => rawBooks ?? [], [rawBooks]);
   const allEntries = useMemo(() => rawEntries ?? [], [rawEntries]);
+  const allSessions = useMemo(() => rawSessions ?? [], [rawSessions]);
 
   const seedingShelfRef = useRef(false);
   useEffect(() => {
@@ -216,6 +245,14 @@ function MainShelfApp() {
     }
     return allEntries.filter((e) => activeBookIds.has(e.bookId));
   }, [allEntries, books]);
+
+  const readingSessions = useMemo(() => {
+    const activeBookIds = new Set<number>();
+    for (const b of books) {
+      if (b.id !== undefined) activeBookIds.add(b.id);
+    }
+    return allSessions.filter((s) => activeBookIds.has(s.bookId));
+  }, [allSessions, books]);
 
   const [lastSeenSavedAt, setLastSeenSavedAt] = useState<number>(() => {
     if (typeof window === 'undefined') return 0;
@@ -287,6 +324,40 @@ function MainShelfApp() {
   const [activeDeleteRun, setActiveDeleteRun] = useState<TrashcanDeleteRunSpec | null>(null);
   const deleteRunCounterRef = useRef(1);
   const isDeletingBook = activeDeleteRun !== null;
+
+  // 3D Reading Table Timer / Stopwatch Choreography State
+  const [tableSession, setTableSession] = useState<ReadingTableSessionSpec | null>(null);
+  const [tableStage, setTableStage] = useState<ReadingTableStage>('idle');
+  const [chronoMode, setChronoMode] = useState<ChronometerMode>('timer');
+  const [timerGoalSeconds, setTimerGoalSeconds] = useState<number>(25 * 60);
+  const [isPickingTimerDuration, setIsPickingTimerDuration] = useState<boolean>(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
+  const [isChronoRunning, setIsChronoRunning] = useState<boolean>(false);
+  const tableSessionCounterRef = useRef(1);
+  const lastChronoPerfRef = useRef<number>(0);
+  const isTableActive = tableStage !== 'idle';
+
+  useEffect(() => {
+    if (tableStage !== 'reading-active' || !isChronoRunning) return;
+    lastChronoPerfRef.current = performance.now();
+    const id = window.setInterval(() => {
+      const now = performance.now();
+      const dtSec = Math.min(0.5, Math.max(0, (now - lastChronoPerfRef.current) / 1000));
+      lastChronoPerfRef.current = now;
+
+      setElapsedSeconds((prev) => {
+        const next = prev + dtSec;
+        if (chronoMode === 'timer' && next >= timerGoalSeconds) {
+          setIsChronoRunning(false);
+          setTableStage('confirm-stop');
+          audioManager.playButtonHum();
+          return timerGoalSeconds;
+        }
+        return next;
+      });
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [tableStage, isChronoRunning, chronoMode, timerGoalSeconds]);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingBook, setEditingBook] = useState<SavedBook | null>(null);
@@ -400,6 +471,7 @@ function MainShelfApp() {
         activeTab !== 'shelf' ||
         isSelected ||
         isDeletingBook ||
+        isTableActive ||
         isModalOpen ||
         isHoldingPlacingBook ||
         isBrowseMode ||
@@ -420,6 +492,7 @@ function MainShelfApp() {
     activeTab,
     isSelected,
     isDeletingBook,
+    isTableActive,
     isModalOpen,
     isHoldingPlacingBook,
     isBrowseMode,
@@ -628,13 +701,13 @@ function MainShelfApp() {
 
   const isBrowseRef = useRef(isBrowseMode);
   const isPlacingRef = useRef(isHoldingPlacingBook);
-  const isDeletingRef = useRef(isDeletingBook);
+  const isDeletingRef = useRef(isDeletingBook || isTableActive);
   const lastHoverTickRef = useRef(0);
   useEffect(() => {
     isBrowseRef.current = isBrowseMode;
     isPlacingRef.current = isHoldingPlacingBook;
-    isDeletingRef.current = isDeletingBook;
-  }, [isBrowseMode, isHoldingPlacingBook, isDeletingBook]);
+    isDeletingRef.current = isDeletingBook || isTableActive;
+  }, [isBrowseMode, isHoldingPlacingBook, isDeletingBook, isTableActive]);
 
   const handleBookHover = useCallback((id: number) => {
     if (!isBrowseRef.current && !isPlacingRef.current && !isDeletingRef.current) {
@@ -700,6 +773,9 @@ function MainShelfApp() {
     setHoveredPlacement(null);
     setIsBrowseMode(false);
     setBrowseFloat(0);
+    setTableStage('idle');
+    setTableSession(null);
+    setIsChronoRunning(false);
     setActiveTab('shelf');
   }, []);
 
@@ -726,10 +802,11 @@ function MainShelfApp() {
       const targetBooks = booksInShelf.filter(
         (b) => (b.shelfCollectionId ?? defaultShelfId) === shelfId
       );
-      await db.transaction('rw', db.shelves, db.books, db.entries, async () => {
+      await db.transaction('rw', db.shelves, db.books, db.entries, db.sessions, async () => {
         for (const b of targetBooks) {
           if (b.id !== undefined) {
             await db.entries.where('bookId').equals(b.id).delete();
+            await db.sessions.where('bookId').equals(b.id).delete();
             await db.books.delete(b.id);
           }
         }
@@ -916,9 +993,10 @@ function MainShelfApp() {
     setPendingDeletedIds((prev) => (prev.includes(deletedId) ? prev : [...prev, deletedId]));
     setActiveDeleteRun(null);
     try {
-      await db.transaction('rw', db.books, db.entries, async () => {
+      await db.transaction('rw', db.books, db.entries, db.sessions, async () => {
         await db.books.delete(deletedId);
         await db.entries.where('bookId').equals(deletedId).delete();
+        await db.sessions.where('bookId').equals(deletedId).delete();
       });
     } finally {
       setTimeout(() => {
@@ -926,6 +1004,99 @@ function MainShelfApp() {
       }, 350);
     }
   }, []);
+
+  const handleLaunchReadingTable = useCallback(
+    (targetBook: SavedBook, fromSpotlight: boolean) => {
+      if (targetBook.id === undefined || activeDeleteRun || isTableActive) return;
+      const fallbackRow = THREE.MathUtils.clamp(targetBook.shelfRow ?? 0, 0, totalShelves - 1);
+      const pos = bookShelfPositions.get(targetBook.id) ?? {
+        x: 0,
+        row: fallbackRow,
+        leanZ: 0
+      };
+      const dim = getBookDimensions(targetBook);
+      const shelfTopY =
+        (pos.row - (totalShelves - 1) / 2) * SHELF_HEIGHT_GAP - 1.25 + SHELF_THICKNESS / 2;
+      const shelfBookY = shelfTopY + dim.height / 2;
+      const shelfWorldPos: [number, number, number] = [pos.x, shelfBookY, 0];
+      const startPos: [number, number, number] = fromSpotlight
+        ? [0, 0.45, 5.0]
+        : [pos.x, shelfBookY, 0.8];
+
+      audioManager.playDeepSoftWhoosh();
+      setActiveTab('shelf');
+      setSelectedId(null);
+      setIsFlipped(false);
+      setIsBookOpen(false);
+      setShowDetailsSheet(false);
+      setIsActionMenuOpen(false);
+      setIsBrowseMode(false);
+      setHoveredBookId(null);
+      setHighlightedBookId(null);
+      setElapsedSeconds(0);
+      setIsChronoRunning(false);
+      setIsPickingTimerDuration(false);
+
+      tableSessionCounterRef.current += 1;
+      setTableSession({
+        sessionId: tableSessionCounterRef.current,
+        book: targetBook,
+        shelfPos: shelfWorldPos,
+        shelfLeanZ: pos.leanZ,
+        spotlightStartPos: startPos
+      });
+      setTableStage('flying-to-table');
+    },
+    [activeDeleteRun, isTableActive, totalShelves, bookShelfPositions]
+  );
+
+  const handleChooseChronoMode = useCallback((mode: ChronometerMode) => {
+    setChronoMode(mode);
+    setElapsedSeconds(0);
+    if (mode === 'timer') {
+      setIsPickingTimerDuration(true);
+      setIsChronoRunning(false);
+    } else {
+      setIsPickingTimerDuration(false);
+      setIsChronoRunning(true);
+    }
+    setTableStage('reading-active');
+  }, []);
+
+  const handleConfirmFinishReading = useCallback(async () => {
+    const bookId = tableSession?.book.id;
+    const loggedSec = Math.round(elapsedSeconds);
+    setIsChronoRunning(false);
+    setIsPickingTimerDuration(false);
+    audioManager.playPageTurn();
+    audioManager.playDeepSoftWhoosh();
+    setTableStage('flying-to-shelf');
+
+    if (bookId !== undefined && loggedSec >= 1) {
+      await db.sessions.add({
+        bookId,
+        durationSeconds: loggedSec,
+        dateKey: toLocalDateKey(Date.now()),
+        mode: chronoMode,
+        createdAt: Date.now()
+      });
+    }
+  }, [tableSession, elapsedSeconds, chronoMode]);
+
+  const handleAddManualReadingTime = useCallback(
+    async (bookId: number, durationMinutes: number, dateKey: string) => {
+      const cleanMins = Math.max(1, Math.min(720, Math.round(durationMinutes)));
+      audioManager.playButtonHum();
+      await db.sessions.add({
+        bookId,
+        durationSeconds: cleanMins * 60,
+        dateKey: dateKey || toLocalDateKey(Date.now()),
+        mode: 'manual',
+        createdAt: Date.now()
+      });
+    },
+    []
+  );
 
   const handlePointerMove = (e: React.PointerEvent) => {
     const x = (e.clientX / window.innerWidth) * 2 - 1;
@@ -974,9 +1145,28 @@ function MainShelfApp() {
   const openRightEntry = activeBookEntries[safeOpenIdx];
   const openLeftEntry = safeOpenIdx > 0 ? activeBookEntries[safeOpenIdx - 1] : undefined;
 
-  // Top bar is inaccessible & hidden while a book is displayed in spotlight, being placed, being thrown away, or a saved page is expanded!
+  // Top bar is inaccessible & hidden while a book is displayed in spotlight, being placed, being thrown away, at the reading table, or a saved page is expanded!
   const isTopBarLocked =
-    isSelected || isHoldingPlacingBook || isPageModalExpanded || isDeletingBook;
+    isSelected ||
+    isHoldingPlacingBook ||
+    isPageModalExpanded ||
+    isDeletingBook ||
+    isTableActive;
+
+  const displayChronoSeconds =
+    chronoMode === 'timer'
+      ? Math.max(0, Math.ceil(timerGoalSeconds - elapsedSeconds))
+      : Math.floor(elapsedSeconds);
+
+  const timerRemainFraction =
+    chronoMode === 'timer' && timerGoalSeconds > 0
+      ? THREE.MathUtils.clamp((timerGoalSeconds - elapsedSeconds) / timerGoalSeconds, 0, 1)
+      : 1;
+
+  const dialSize = isMobile ? 210 : 236;
+  const dialStroke = 3.2;
+  const dialRadius = (dialSize - dialStroke * 2 - 4) / 2;
+  const dialCircumference = 2 * Math.PI * dialRadius;
 
   return (
     <div
@@ -1417,6 +1607,7 @@ function MainShelfApp() {
         <ReadingRoomView
           books={books}
           entries={entries}
+          readingSessions={readingSessions}
           shelfName={shelves.length > 1 ? activeShelfObj?.name : undefined}
           unseenSavedCount={unseenSavedCount}
           onMarkSavedPagesSeen={handleMarkSavedPagesSeen}
@@ -1440,6 +1631,11 @@ function MainShelfApp() {
             setShowDetailsSheet(false);
             setIsActionMenuOpen(false);
           }}
+          onStartBookTimer={(bookId) => {
+            const b = books.find((item) => item.id === bookId);
+            if (b) handleLaunchReadingTable(b, false);
+          }}
+          onAddManualReadingTime={handleAddManualReadingTime}
           onAddBookClick={() => setIsModalOpen(true)}
         />
       )}
@@ -1728,7 +1924,7 @@ function MainShelfApp() {
           )}
 
           {/* RESTORED BULLSEYE SCROLL BUTTON & SLIDER */}
-          {!isHoldingPlacingBook && !isSelected && !isDeletingBook && (
+          {!isHoldingPlacingBook && !isSelected && !isDeletingBook && !isTableActive && (
             <div
               style={{
                 position: 'absolute',
@@ -1878,10 +2074,48 @@ function MainShelfApp() {
             </div>
           )}
 
-          {/* SPOTLIGHT CONTROLS: Classic Centered Trio (Flip · i · ✕) + Side Popup Action Menu Button (⋯) */}
-          {activeBook && !isBookOpen && !isDeletingBook && !isEditingOrAdding && (
+          {/* SYMMETRICAL SPOTLIGHT CONTROLS:
+              Far Bottom-Left: Flip Cover Arrow (symmetrical to ⋯ on Far Bottom-Right!)
+              Centered Trio: Glossy Timer Icon · Info ('i') · Exit ('✕')
+              Far Bottom-Right: Side Popup Action Menu Button ('⋯') */}
+          {activeBook && !isBookOpen && !isDeletingBook && !isTableActive && !isEditingOrAdding && (
             <>
-              {/* Centered Classic 3 Glossy Round Buttons with Info ('i') at the Exact Center */}
+              {/* Far Bottom-Left: Flip Book Cover Arrow */}
+              <button
+                onClick={() => {
+                  audioManager.playDeepSoftWhoosh();
+                  setIsFlipped(!isFlipped);
+                }}
+                title="Flip Cover"
+                style={{
+                  ...glossyRoundBtnStyle,
+                  width: 52,
+                  height: 52,
+                  position: 'absolute',
+                  bottom: isMobile ? 'calc(env(safe-area-inset-bottom, 16px) + 17px)' : 33,
+                  left: isMobile ? 16 : 34,
+                  background: isFlipped ? 'rgba(54, 48, 42, 0.95)' : uiPillBg,
+                  border: isFlipped
+                    ? '1.5px solid rgba(255, 255, 255, 0.85)'
+                    : uiPillBorder,
+                  zIndex: 82
+                }}
+              >
+                <svg
+                  width="22"
+                  height="22"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.1"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M21 12a9 9 0 1 1-2.636-6.364M21 3v6h-6" />
+                </svg>
+              </button>
+
+              {/* Centered 3 Glossy Round Buttons: [ Timer · i · ✕ ] */}
               <div
                 style={{
                   position: 'absolute',
@@ -1890,17 +2124,14 @@ function MainShelfApp() {
                   transform: 'translateX(-50%)',
                   display: 'flex',
                   alignItems: 'center',
-                  gap: isMobile ? 18 : 22,
+                  gap: isMobile ? 16 : 22,
                   zIndex: 80
                 }}
               >
-                {/* 1. Flip Book Cover */}
+                {/* 1. Glossy Reading Timer / Stopwatch Button */}
                 <button
-                  onClick={() => {
-                    audioManager.playDeepSoftWhoosh();
-                    setIsFlipped(!isFlipped);
-                  }}
-                  title="Flip Cover"
+                  onClick={() => handleLaunchReadingTable(activeBook, true)}
+                  title="Read at Table (Timer / Stopwatch)"
                   style={{
                     ...glossyRoundBtnStyle,
                     width: 54,
@@ -1913,11 +2144,15 @@ function MainShelfApp() {
                     viewBox="0 0 24 24"
                     fill="none"
                     stroke="currentColor"
-                    strokeWidth="2.1"
+                    strokeWidth="2.05"
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   >
-                    <path d="M21 12a9 9 0 1 1-2.636-6.364M21 3v6h-6" />
+                    <line x1="10" y1="2" x2="14" y2="2" />
+                    <line x1="12" y1="2" x2="12" y2="5" />
+                    <line x1="18.4" y1="6.6" x2="20" y2="5" />
+                    <circle cx="12" cy="13.5" r="8" />
+                    <polyline points="12 9.5 12 13.5 14.8 15.2" />
                   </svg>
                 </button>
 
@@ -2363,8 +2598,500 @@ function MainShelfApp() {
         </>
       )}
 
+      {/* 3D READING TABLE OVERLAYS: Minimalist Choice Return Button & Circular Floating Timer / Chronometer */}
+      {activeTab === 'shelf' && tableStage === 'choosing-mode' && tableSession && (
+        <button
+          onClick={() => {
+            audioManager.playPageTurn();
+            audioManager.playDeepSoftWhoosh();
+            setTableStage('flying-to-shelf');
+          }}
+          title="Return Book to Shelf"
+          style={{
+            ...glossyRoundBtnStyle,
+            position: 'absolute',
+            bottom: isMobile ? 'calc(env(safe-area-inset-bottom, 16px) + 18px)' : 32,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            width: 46,
+            height: 46,
+            fontSize: 17,
+            color: '#e8dfd5',
+            background: isLight ? 'rgba(28, 24, 21, 0.72)' : 'rgba(20, 17, 15, 0.62)',
+            border: '1px solid rgba(255, 248, 240, 0.20)',
+            zIndex: 95
+          }}
+        >
+          ✕
+        </button>
+      )}
+
+      {activeTab === 'shelf' &&
+        (tableStage === 'reading-active' || tableStage === 'confirm-stop') &&
+        tableSession && (
+          <div
+            style={{
+              position: 'absolute',
+              top: isMobile ? 'calc(env(safe-area-inset-top, 0px) + 64px)' : '10.5%',
+              left: '50%',
+              transform: 'translateX(-50%)',
+              width: dialSize,
+              height: dialSize,
+              borderRadius: '50%',
+              background: isLight ? 'rgba(26, 22, 19, 0.70)' : 'rgba(18, 15, 13, 0.56)',
+              backdropFilter: 'blur(26px) saturate(180%)',
+              WebkitBackdropFilter: 'blur(26px) saturate(180%)',
+              boxShadow: isLight
+                ? '0 22px 48px rgba(34, 25, 16, 0.26), inset 0 1px 0 rgba(255, 248, 240, 0.16)'
+                : '0 24px 54px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 248, 240, 0.14)',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              zIndex: 95,
+              userSelect: 'none'
+            }}
+          >
+            <svg
+              width={dialSize}
+              height={dialSize}
+              viewBox={`0 0 ${dialSize} ${dialSize}`}
+              style={{
+                position: 'absolute',
+                inset: 0,
+                pointerEvents: 'none'
+              }}
+            >
+              <circle
+                cx={dialSize / 2}
+                cy={dialSize / 2}
+                r={dialRadius}
+                fill="none"
+                stroke={
+                  chronoMode === 'timer'
+                    ? 'rgba(255, 248, 240, 0.13)'
+                    : 'rgba(255, 248, 240, 0.26)'
+                }
+                strokeWidth={chronoMode === 'timer' ? dialStroke : 1.75}
+              />
+
+              {chronoMode === 'timer' && (
+                <circle
+                  cx={dialSize / 2}
+                  cy={dialSize / 2}
+                  r={dialRadius}
+                  fill="none"
+                  stroke="#f7f1e6"
+                  strokeWidth={dialStroke}
+                  strokeLinecap="round"
+                  strokeDasharray={dialCircumference}
+                  strokeDashoffset={dialCircumference * (1 - timerRemainFraction)}
+                  transform={`rotate(-90 ${dialSize / 2} ${dialSize / 2})`}
+                />
+              )}
+            </svg>
+
+            {tableStage === 'reading-active' ? (
+              chronoMode === 'timer' && isPickingTimerDuration ? (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    gap: 11,
+                    padding: '4px 14px'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <button
+                      onClick={() => {
+                        audioManager.playButtonHum();
+                        setTimerGoalSeconds((cur) => {
+                          const curMin = Math.round(cur / 60);
+                          const step = curMin <= 10 ? 1 : 5;
+                          return Math.max(60, (curMin - step) * 60);
+                        });
+                      }}
+                      title="Decrease Time"
+                      style={{
+                        width: 30,
+                        height: 30,
+                        borderRadius: '50%',
+                        border: '1px solid rgba(255, 248, 240, 0.24)',
+                        background: 'rgba(255, 248, 240, 0.08)',
+                        color: '#faf5ec',
+                        fontSize: 17,
+                        fontWeight: 500,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                        padding: 0
+                      }}
+                    >
+                      −
+                    </button>
+
+                    <div
+                      style={{
+                        fontSize: isMobile ? 32 : 36,
+                        fontWeight: 500,
+                        letterSpacing: '0.01em',
+                        lineHeight: 1,
+                        color: '#faf5ec',
+                        fontVariantNumeric: 'tabular-nums',
+                        minWidth: isMobile ? 84 : 96,
+                        textAlign: 'center'
+                      }}
+                    >
+                      {formatChronometerDigits(timerGoalSeconds)}
+                    </div>
+
+                    <button
+                      onClick={() => {
+                        audioManager.playButtonHum();
+                        setTimerGoalSeconds((cur) => {
+                          const curMin = Math.round(cur / 60);
+                          const step = curMin < 10 ? 1 : 5;
+                          return Math.min(180 * 60, (curMin + step) * 60);
+                        });
+                      }}
+                      title="Increase Time"
+                      style={{
+                        width: 30,
+                        height: 30,
+                        borderRadius: '50%',
+                        border: '1px solid rgba(255, 248, 240, 0.24)',
+                        background: 'rgba(255, 248, 240, 0.08)',
+                        color: '#faf5ec',
+                        fontSize: 17,
+                        fontWeight: 500,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                        padding: 0
+                      }}
+                    >
+                      +
+                    </button>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    {[10, 25, 45, 60].map((mins) => {
+                      const isChosen = Math.round(timerGoalSeconds / 60) === mins;
+                      return (
+                        <button
+                          key={mins}
+                          onClick={() => {
+                            audioManager.playButtonHum();
+                            setTimerGoalSeconds(mins * 60);
+                          }}
+                          style={{
+                            height: 25,
+                            padding: '0 8px',
+                            borderRadius: 999,
+                            border: isChosen
+                              ? '1px solid rgba(255, 248, 240, 0.72)'
+                              : '1px solid rgba(255, 248, 240, 0.16)',
+                            background: isChosen ? '#faf5ec' : 'rgba(255, 248, 240, 0.06)',
+                            color: isChosen ? '#181411' : '#cfc6ba',
+                            fontSize: 11,
+                            fontWeight: 600,
+                            cursor: 'pointer'
+                          }}
+                        >
+                          {mins}m
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 2 }}>
+                    <button
+                      onClick={() => {
+                        audioManager.playPageTurn();
+                        audioManager.playDeepSoftWhoosh();
+                        setIsPickingTimerDuration(false);
+                        setTableStage('flying-to-shelf');
+                      }}
+                      title="Return Book to Shelf"
+                      style={{
+                        width: 36,
+                        height: 36,
+                        borderRadius: '50%',
+                        border: '1px solid rgba(255, 248, 240, 0.22)',
+                        background: 'rgba(255, 248, 240, 0.08)',
+                        color: '#e5ddd3',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                        padding: 0
+                      }}
+                    >
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                      >
+                        <line x1="18" y1="6" x2="6" y2="18" />
+                        <line x1="6" y1="6" x2="18" y2="18" />
+                      </svg>
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        audioManager.playButtonHum();
+                        setElapsedSeconds(0);
+                        setIsPickingTimerDuration(false);
+                        setIsChronoRunning(true);
+                      }}
+                      title="Start Timer"
+                      style={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: '50%',
+                        border: '1px solid rgba(255, 248, 240, 0.5)',
+                        background: '#faf5ec',
+                        color: '#181411',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                        padding: 0
+                      }}
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+                        <path d="M8 5.5v13l11-6.5-11-6.5z" />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div
+                    style={{
+                      fontSize: isMobile ? 40 : 45,
+                      fontWeight: 500,
+                      letterSpacing: '0.01em',
+                      lineHeight: 1,
+                      color: '#faf5ec',
+                      fontVariantNumeric: 'tabular-nums',
+                      marginTop: 10,
+                      marginBottom: 16
+                    }}
+                  >
+                    {formatChronometerDigits(displayChronoSeconds)}
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <button
+                      onClick={() => {
+                        audioManager.playButtonHum();
+                        setIsChronoRunning((r) => !r);
+                      }}
+                      title={isChronoRunning ? 'Pause' : 'Resume'}
+                      style={{
+                        width: 38,
+                        height: 38,
+                        borderRadius: '50%',
+                        border: '1px solid rgba(255, 248, 240, 0.24)',
+                        background: isChronoRunning
+                          ? 'rgba(255, 248, 240, 0.09)'
+                          : 'rgba(255, 248, 240, 0.22)',
+                        color: '#faf5ec',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                        padding: 0,
+                        transition: 'all 0.18s ease'
+                      }}
+                    >
+                      {isChronoRunning ? (
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                          <rect x="6" y="5" width="4" height="14" rx="1.2" />
+                          <rect x="14" y="5" width="4" height="14" rx="1.2" />
+                        </svg>
+                      ) : (
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                          <path d="M7 5.5v13l11-6.5-11-6.5z" />
+                        </svg>
+                      )}
+                    </button>
+
+                    {chronoMode === 'timer' && !isChronoRunning && (
+                      <button
+                        onClick={() => {
+                          audioManager.playButtonHum();
+                          setIsPickingTimerDuration(true);
+                        }}
+                        title="Change Reading Duration"
+                        style={{
+                          width: 38,
+                          height: 38,
+                          borderRadius: '50%',
+                          border: '1px solid rgba(255, 248, 240, 0.24)',
+                          background: 'rgba(255, 248, 240, 0.09)',
+                          color: '#faf5ec',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          cursor: 'pointer',
+                          padding: 0
+                        }}
+                      >
+                        <svg
+                          width="15"
+                          height="15"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.1"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          <circle cx="12" cy="12" r="9" />
+                          <polyline points="12 7 12 12 15 14" />
+                        </svg>
+                      </button>
+                    )}
+
+                    <button
+                      onClick={() => {
+                        audioManager.playButtonHum();
+                        setIsChronoRunning(false);
+                        setTableStage('confirm-stop');
+                      }}
+                      title="Stop"
+                      style={{
+                        width: 38,
+                        height: 38,
+                        borderRadius: '50%',
+                        border: '1px solid rgba(255, 248, 240, 0.24)',
+                        background: 'rgba(255, 248, 240, 0.09)',
+                        color: '#faf5ec',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                        padding: 0,
+                        transition: 'all 0.18s ease'
+                      }}
+                    >
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
+                        <rect x="5" y="5" width="14" height="14" rx="2.4" />
+                      </svg>
+                    </button>
+                  </div>
+                </>
+              )
+            ) : (
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  padding: '0 22px',
+                  textAlign: 'center',
+                  gap: 14
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: 13.5,
+                    fontWeight: 600,
+                    color: '#faf5ec',
+                    lineHeight: 1.3
+                  }}
+                >
+                  Stopped reading?
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+                  <button
+                    onClick={() => {
+                      audioManager.playButtonHum();
+                      setTableStage('reading-active');
+                      setIsChronoRunning(true);
+                    }}
+                    title="Keep Reading"
+                    style={{
+                      width: 40,
+                      height: 40,
+                      borderRadius: '50%',
+                      border: '1px solid rgba(255, 248, 240, 0.24)',
+                      background: 'rgba(255, 248, 240, 0.08)',
+                      color: '#e5ddd3',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                      padding: 0
+                    }}
+                  >
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <line x1="18" y1="6" x2="6" y2="18" />
+                      <line x1="6" y1="6" x2="18" y2="18" />
+                    </svg>
+                  </button>
+
+                  <button
+                    onClick={handleConfirmFinishReading}
+                    title="Yes, Save & Return Book"
+                    style={{
+                      width: 40,
+                      height: 40,
+                      borderRadius: '50%',
+                      border: '1px solid rgba(255, 248, 240, 0.45)',
+                      background: '#faf5ec',
+                      color: '#181411',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                      padding: 0
+                    }}
+                  >
+                    <svg
+                      width="17"
+                      height="17"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <polyline points="20 6 9 17 4 12" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
       {/* RESTORED GLOSSY TRANSPARENT MAIN-PAGE BOTTOM LEFT (MOON/SUN) & BOTTOM RIGHT (GEAR) BUTTONS */}
-      {!isHoldingPlacingBook && !isSelected && !isPageModalExpanded && !isDeletingBook && (
+      {!isHoldingPlacingBook &&
+        !isSelected &&
+        !isPageModalExpanded &&
+        !isDeletingBook &&
+        !isTableActive && (
         <>
           <button
             onClick={() => {
@@ -2656,7 +3383,7 @@ function MainShelfApp() {
       >
         <Canvas
           frameloop={activeTab === 'shelf' && !isDocHidden ? 'always' : 'never'}
-          dpr={[1, Math.min(typeof window !== 'undefined' ? window.devicePixelRatio : 1, isMobile ? 1.75 : 2)]}
+          dpr={[1, Math.min(typeof window !== 'undefined' ? window.devicePixelRatio : 1, isMobile ? 1.3 : 1.5)]}
           camera={{ position: [0, 0.15, 14.2], fov: 45 }}
           shadows
           gl={{
@@ -2688,7 +3415,7 @@ function MainShelfApp() {
 
           <CameraController
             isSelected={isSelected}
-            isDeleting={isDeletingBook}
+            isDeleting={isDeletingBook || isTableActive}
             isPickingPosition={isHoldingPlacingBook}
             isBrowseMode={isBrowseMode}
             isIdle={isIdle}
@@ -2703,7 +3430,7 @@ function MainShelfApp() {
 
           <NeutralLibraryLightingRig
             totalShelves={totalShelves}
-            isSelected={isSelected}
+            isSelected={isSelected || isTableActive}
             isMobile={isMobile}
             lampMood={lampMood}
             onToggleLampMood={handleToggleLampMood}
@@ -2712,13 +3439,15 @@ function MainShelfApp() {
 
           <DarkFocusCurtain
             active={isSelected}
-            fastDismiss={isDeletingBook}
+            fastDismiss={isDeletingBook || isTableActive}
+            softDim={true}
             themeProgressRef={themeProgressRef}
           />
           <ArchitecturalBookcase shelfCount={totalShelves} themeProgressRef={themeProgressRef} />
 
           {!isSelected &&
             !isHoldingPlacingBook &&
+            !isTableActive &&
             shelfLayout.bookends.map((be) => (
               <ShelfBookend
                 key={`bookend-${be.row}`}
@@ -2754,7 +3483,11 @@ function MainShelfApp() {
           )}
 
           {books
-            .filter((b) => b.id !== activeDeleteRun?.book.id)
+            .filter(
+              (b) =>
+                b.id !== activeDeleteRun?.book.id &&
+                !(isTableActive && b.id === tableSession?.book.id)
+            )
             .map((book) => {
               const pos = bookShelfPositions.get(book.id!) || { x: 0, row: 0, leanZ: 0 };
               const isThisSelected = selectedId === book.id;
@@ -2782,12 +3515,13 @@ function MainShelfApp() {
                   isDeleting={false}
                   isHighlighted={highlightedBookId === book.id}
                   isPlacing={editingBook?.id === book.id}
-                  isHovered={effectiveHoveredId === book.id && !isDeletingBook}
-                  isNeighborHovered={isNeighbor && !isDeletingBook}
-                  isEditingOrAdding={isEditingOrAdding || isDeletingBook}
+                  isHovered={effectiveHoveredId === book.id && !isDeletingBook && !isTableActive}
+                  isNeighborHovered={isNeighbor && !isDeletingBook && !isTableActive}
+                  isEditingOrAdding={isEditingOrAdding || isDeletingBook || isTableActive}
                   isBrowseMode={isBrowseMode}
                   isMobile={isMobile}
                   hasSelection={selectedId !== null}
+                  keepShelfVisibleOnSelect={true}
                   placementMode={placementMode}
                   ghostNormPos={ghostNormPos}
                   pointerPos={pointerPos}
@@ -2807,19 +3541,35 @@ function MainShelfApp() {
             onRunFinished={handleFinishDeleteRun}
           />
 
-          <OrbitControls
-            ref={controlsRef}
-            enabled={!selectedId && !isDeletingBook && !isHoldingPlacingBook && !isIdle}
-            maxPolarAngle={Math.PI / 2 - 0.03}
-            minDistance={3.5}
-            maxDistance={24}
-            onStart={() => {
-              isUserInteracting.current = true;
-            }}
-            onEnd={() => {
-              isUserInteracting.current = false;
+          <ReadingTableDirector
+            session={tableSession}
+            stage={tableStage}
+            totalShelves={totalShelves}
+            themeProgressRef={themeProgressRef}
+            controlsRef={controlsRef}
+            onFlightToTableComplete={() => setTableStage('choosing-mode')}
+            onSelectMode={handleChooseChronoMode}
+            onFlightToShelfComplete={() => {
+              setTableStage('idle');
+              setTableSession(null);
             }}
           />
+
+          {!isTableActive && (
+            <OrbitControls
+              ref={controlsRef}
+              enabled={!selectedId && !isDeletingBook && !isHoldingPlacingBook && !isIdle}
+              maxPolarAngle={Math.PI / 2 - 0.03}
+              minDistance={3.5}
+              maxDistance={24}
+              onStart={() => {
+                isUserInteracting.current = true;
+              }}
+              onEnd={() => {
+                isUserInteracting.current = false;
+              }}
+            />
+          )}
         </Canvas>
       </div>
 

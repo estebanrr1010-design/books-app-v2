@@ -38,6 +38,17 @@ export interface ShelfCollection {
   createdAt: number;
 }
 
+export type ReadingSessionMode = 'timer' | 'stopwatch' | 'manual';
+
+export interface BookReadingSession {
+  id?: number;
+  bookId: number;
+  durationSeconds: number;
+  dateKey: string; // Local calendar date 'YYYY-MM-DD'
+  mode: ReadingSessionMode;
+  createdAt: number;
+}
+
 export interface SavedBook {
   id?: number;
   shelfCollectionId?: number;
@@ -70,6 +81,7 @@ export class BooksDatabase extends Dexie {
   books!: Table<SavedBook, number>;
   entries!: Table<BookPageEntry, number>;
   shelves!: Table<ShelfCollection, number>;
+  sessions!: Table<BookReadingSession, number>;
 
   constructor() {
     super('BooksAppDB');
@@ -84,6 +96,12 @@ export class BooksDatabase extends Dexie {
       books: '++id, shelfCollectionId, isbn, title, shelfRow, shelfIndex, dateAdded, readingStatus',
       entries: '++id, bookId, pageNumber, createdAt, isFavorite',
       shelves: '++id, name, createdAt'
+    });
+    this.version(8).stores({
+      books: '++id, shelfCollectionId, isbn, title, shelfRow, shelfIndex, dateAdded, readingStatus',
+      entries: '++id, bookId, pageNumber, createdAt, isFavorite',
+      shelves: '++id, name, createdAt',
+      sessions: '++id, bookId, dateKey, createdAt'
     });
   }
 }

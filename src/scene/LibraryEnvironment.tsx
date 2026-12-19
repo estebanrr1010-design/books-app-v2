@@ -360,34 +360,203 @@ export function CameraController({
   return null;
 }
 
+const BOKEH_BLUR_VERTEX_SHADER = /* glsl */ `
+  void main() {
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const BOKEH_BLUR_FRAGMENT_SHADER = /* glsl */ `
+  uniform sampler2D uSceneTex;
+  uniform vec2 uDrawingSize;
+  uniform vec2 uTexelStep;
+  uniform vec3 uTintColor;
+  uniform float uDimStrength;
+  uniform float uOpacity;
+
+  void main() {
+    vec2 uv = gl_FragCoord.xy / max(uDrawingSize, vec2(1.0));
+
+    // 13-tap overlapping Golden-Angle kernel with deep mipmap pre-filtering (zero pinpoint dots even on bright shelf lights!)
+    vec3 acc = texture2D(uSceneTex, uv, 2.55).rgb * 0.18;
+    float weightSum = 0.18;
+
+    for (int i = 1; i <= 12; i++) {
+      float fi = float(i);
+      float r = sqrt(fi / 12.0) * 2.30;
+      float theta = fi * 2.39996323;
+      vec2 offset = vec2(cos(theta), sin(theta)) * r * uTexelStep;
+      float w = 1.0 - (fi / 15.0);
+      acc += texture2D(uSceneTex, clamp(uv + offset, 0.004, 0.996), 2.55).rgb * w;
+      weightSum += w;
+    }
+
+    vec3 blurred = acc / weightSum;
+    vec3 tinted = mix(blurred, uTintColor, uDimStrength);
+    gl_FragColor = vec4(tinted, uOpacity);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
 export const DarkFocusCurtain = React.memo(function DarkFocusCurtain({
   active,
   fastDismiss = false,
+  softDim = false,
   themeProgressRef
 }: {
   active: boolean;
   fastDismiss?: boolean;
+  softDim?: boolean;
   themeProgressRef: React.MutableRefObject<number>;
 }) {
   const meshRef = useRef<THREE.Mesh>(null!);
   const bokehTexture = useMemo(() => getSharedBokehTexture(), []);
 
-  useFrame((_, delta) => {
+  // Low-res 1/4-scale HDR render target for real-time optical background blur (cached once camera settles!)
+  const blurRT = useMemo(
+    () =>
+      new THREE.WebGLRenderTarget(256, 160, {
+        type: THREE.HalfFloatType,
+        minFilter: THREE.LinearMipmapLinearFilter,
+        magFilter: THREE.LinearFilter,
+        generateMipmaps: true,
+        depthBuffer: true
+      }),
+    []
+  );
+
+  const blurShaderMat = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        vertexShader: BOKEH_BLUR_VERTEX_SHADER,
+        fragmentShader: BOKEH_BLUR_FRAGMENT_SHADER,
+        uniforms: {
+          uSceneTex: { value: blurRT.texture },
+          uDrawingSize: { value: new THREE.Vector2(1024, 768) },
+          uTexelStep: { value: new THREE.Vector2(1 / 256, 1 / 160) },
+          uTintColor: { value: DARK_CURTAIN.clone() },
+          uDimStrength: { value: 0.28 },
+          uOpacity: { value: 0.0 }
+        },
+        transparent: true,
+        depthWrite: false,
+        depthTest: true,
+        toneMapped: true
+      }),
+    [blurRT]
+  );
+
+  const legacyBasicMat = useMemo(
+    () =>
+      new THREE.MeshBasicMaterial({
+        map: bokehTexture,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false
+      }),
+    [bokehTexture]
+  );
+
+  useEffect(() => {
+    return () => {
+      blurRT.dispose();
+      blurShaderMat.dispose();
+      legacyBasicMat.dispose();
+    };
+  }, [blurRT, blurShaderMat, legacyBasicMat]);
+
+  const opacityRef = useRef(0);
+  const drawSizeVec = useMemo(() => new THREE.Vector2(), []);
+  const tintScratch = useMemo(() => new THREE.Color(), []);
+  const lastCapturedCamPos = useRef(new THREE.Vector3(999, 999, 999));
+  const lastCapturedTheme = useRef(-1);
+  const frameSkipRef = useRef(0);
+
+  useFrame((state, delta) => {
     if (!meshRef.current) return;
     const dt = Math.min(delta, 0.05);
-    const mat = meshRef.current.material as THREE.MeshBasicMaterial;
+    const tp = themeProgressRef.current;
 
-    mat.color.lerpColors(DARK_CURTAIN, LIGHT_CURTAIN, themeProgressRef.current);
-    const targetOpacity = active ? 0.94 : 0.0;
-    const fadeSpeed = !active && fastDismiss ? 18.0 : 5.5;
-    mat.opacity = THREE.MathUtils.lerp(mat.opacity, targetOpacity, dt * fadeSpeed);
-    meshRef.current.visible = mat.opacity > 0.004;
+    if (!softDim) {
+      const mat = meshRef.current.material as THREE.MeshBasicMaterial;
+      tintScratch.lerpColors(DARK_CURTAIN, LIGHT_CURTAIN, tp);
+      mat.color.copy(tintScratch);
+      const targetOpacity = active ? 0.94 : 0.0;
+      const fadeSpeed = !active && fastDismiss ? 18.0 : 5.5;
+      mat.opacity = THREE.MathUtils.lerp(mat.opacity, targetOpacity, dt * fadeSpeed);
+      meshRef.current.visible = mat.opacity > 0.004;
+      return;
+    }
+
+    const shaderMat = meshRef.current.material as THREE.ShaderMaterial;
+    const targetOpacity = active ? 1.0 : 0.0;
+    const fadeSpeed = !active && fastDismiss ? 18.0 : 6.2;
+    opacityRef.current = THREE.MathUtils.lerp(opacityRef.current, targetOpacity, dt * fadeSpeed);
+
+    if (opacityRef.current <= 0.005) {
+      meshRef.current.visible = false;
+      lastCapturedCamPos.current.set(999, 999, 999);
+      return;
+    }
+
+    // Check whether background snapshot needs refreshing (only while camera or theme is moving!)
+    const camMoved = state.camera.position.distanceToSquared(lastCapturedCamPos.current) > 0.00025;
+    const themeMoved = Math.abs(tp - lastCapturedTheme.current) > 0.004;
+    frameSkipRef.current = (frameSkipRef.current + 1) % 2;
+
+    if ((camMoved && frameSkipRef.current === 0) || themeMoved || lastCapturedTheme.current < 0) {
+      const targetW = THREE.MathUtils.clamp(Math.round(state.size.width * 0.24), 144, 360);
+      const targetH = THREE.MathUtils.clamp(Math.round(state.size.height * 0.24), 120, 260);
+      if (Math.abs(blurRT.width - targetW) > 8 || Math.abs(blurRT.height - targetH) > 8) {
+        blurRT.setSize(targetW, targetH);
+      }
+
+      // Hide curtain & selected foreground book so ONLY the background room/bookshelf blurs
+      const hiddenSelected: THREE.Object3D[] = [];
+      state.scene.traverse((obj) => {
+        if (obj.userData?.isSelectedBook && obj.visible) {
+          obj.visible = false;
+          hiddenSelected.push(obj);
+        }
+      });
+      meshRef.current.visible = false;
+
+      const prevRT = state.gl.getRenderTarget();
+      const prevAutoClear = state.gl.autoClear;
+      state.gl.setRenderTarget(blurRT);
+      state.gl.autoClear = true;
+      state.gl.clear();
+      state.gl.render(state.scene, state.camera);
+      state.gl.setRenderTarget(prevRT);
+      state.gl.autoClear = prevAutoClear;
+
+      for (let i = 0; i < hiddenSelected.length; i++) {
+        hiddenSelected[i].visible = true;
+      }
+
+      lastCapturedCamPos.current.copy(state.camera.position);
+      lastCapturedTheme.current = tp;
+    }
+
+    state.gl.getDrawingBufferSize(drawSizeVec);
+    shaderMat.uniforms.uDrawingSize.value.copy(drawSizeVec);
+    shaderMat.uniforms.uTexelStep.value.set(1 / blurRT.width, 1 / blurRT.height);
+    tintScratch.lerpColors(DARK_CURTAIN, LIGHT_CURTAIN, tp);
+    shaderMat.uniforms.uTintColor.value.copy(tintScratch);
+    shaderMat.uniforms.uDimStrength.value = THREE.MathUtils.lerp(0.30, 0.16, tp);
+    shaderMat.uniforms.uOpacity.value = opacityRef.current;
+    meshRef.current.visible = true;
   });
 
   return (
-    <mesh ref={meshRef} position={[0, 0, 1.6]} visible={false}>
+    <mesh
+      ref={meshRef}
+      position={[0, 0, 2.2]}
+      visible={false}
+      material={softDim ? blurShaderMat : legacyBasicMat}
+    >
       <planeGeometry args={[65, 40]} />
-      <meshBasicMaterial map={bokehTexture} transparent opacity={0} depthWrite={false} />
     </mesh>
   );
 });
@@ -400,7 +569,7 @@ const BookcaseLamp = React.memo(function BookcaseLamp({
   onToggleLamp
 }: {
   position: [number, number, number];
-  brassMaterial: THREE.MeshPhysicalMaterial;
+  brassMaterial: THREE.MeshStandardMaterial;
   bulbMaterial: THREE.MeshBasicMaterial;
   onToggleLamp: () => void;
 }) {
@@ -608,11 +777,10 @@ export const NeutralLibraryLightingRig = React.memo(function NeutralLibraryLight
 
   const brassMaterial = useMemo(
     () =>
-      new THREE.MeshPhysicalMaterial({
+      new THREE.MeshStandardMaterial({
         color: '#9c8468',
-        metalness: 0.88,
-        roughness: 0.28,
-        clearcoat: 0.18
+        metalness: 0.86,
+        roughness: 0.26
       }),
     []
   );
@@ -800,15 +968,15 @@ export const NeutralLibraryLightingRig = React.memo(function NeutralLibraryLight
         intensity={2.1}
         color="#fff8ed"
         castShadow
-        shadow-mapSize-width={isMobile ? 1024 : 2048}
-        shadow-mapSize-height={isMobile ? 1024 : 2048}
+        shadow-mapSize-width={isMobile ? 512 : 1024}
+        shadow-mapSize-height={isMobile ? 512 : 1024}
         shadow-camera-near={1.0}
         shadow-camera-far={28}
         shadow-camera-left={-11}
         shadow-camera-right={11}
         shadow-camera-top={9}
         shadow-camera-bottom={-9.5}
-        shadow-bias={-0.0002}
+        shadow-bias={-0.0003}
       />
 
       <directionalLight
@@ -862,15 +1030,13 @@ export const ArchitecturalBookcase = React.memo(function ArchitecturalBookcase({
   const floorAssets = useMemo(() => getSharedFloorAssets(), []);
 
   const woodMaterial = useMemo(() => {
-    return new THREE.MeshPhysicalMaterial({
+    return new THREE.MeshStandardMaterial({
       map: assets.woodMap,
       bumpMap: assets.woodBump,
-      bumpScale: 0.038,
+      bumpScale: 0.036,
       roughnessMap: assets.woodRoughness,
-      roughness: 0.48,
-      metalness: 0.02,
-      clearcoat: 0.24,
-      clearcoatRoughness: 0.40
+      roughness: 0.44,
+      metalness: 0.02
     });
   }, [assets]);
 
@@ -885,29 +1051,25 @@ export const ArchitecturalBookcase = React.memo(function ArchitecturalBookcase({
   }, [assets]);
 
   const trimMaterial = useMemo(() => {
-    return new THREE.MeshPhysicalMaterial({
+    return new THREE.MeshStandardMaterial({
       map: assets.woodMap,
       bumpMap: assets.woodBump,
-      bumpScale: 0.024,
-      roughness: 0.36,
-      metalness: 0.14,
-      clearcoat: 0.32,
-      clearcoatRoughness: 0.32
+      bumpScale: 0.022,
+      roughness: 0.34,
+      metalness: 0.12
     });
   }, [assets]);
 
   const floorMaterial = useMemo(() => {
-    return new THREE.MeshPhysicalMaterial({
+    return new THREE.MeshStandardMaterial({
       map: floorAssets.floorMap,
       bumpMap: floorAssets.floorBump,
-      bumpScale: 0.026,
+      bumpScale: 0.024,
       roughnessMap: floorAssets.floorRoughness,
       alphaMap: floorAssets.floorAlphaMask,
       transparent: true,
-      roughness: 0.56,
-      metalness: 0.02,
-      clearcoat: 0.18,
-      clearcoatRoughness: 0.44
+      roughness: 0.50,
+      metalness: 0.02
     });
   }, [floorAssets]);
 
@@ -941,10 +1103,14 @@ export const ArchitecturalBookcase = React.memo(function ArchitecturalBookcase({
     };
   }, [woodMaterial, backMaterial, trimMaterial, floorMaterial, plinthShadowMaterial]);
 
+  const lastAppliedThemeRef = useRef(-1);
+
   useFrame(() => {
     const p = themeProgressRef.current;
+    if (Math.abs(p - lastAppliedThemeRef.current) < 0.0005) return;
+    lastAppliedThemeRef.current = p;
     woodMatRef.current.color.lerpColors(DARK_WOOD_TINT, LIGHT_WOOD_TINT, p);
-    woodMatRef.current.roughness = THREE.MathUtils.lerp(0.42, 0.50, p);
+    woodMatRef.current.roughness = THREE.MathUtils.lerp(0.40, 0.48, p);
     backMatRef.current.color.lerpColors(DARK_BACK_TINT, LIGHT_BACK_TINT, p);
     trimMatRef.current.color.lerpColors(DARK_TRIM_ACCENT, LIGHT_TRIM_ACCENT, p);
     floorMatRef.current.color.lerpColors(DARK_FLOOR_TINT, LIGHT_FLOOR_TINT, p);
@@ -959,14 +1125,14 @@ export const ArchitecturalBookcase = React.memo(function ArchitecturalBookcase({
 
   return (
     <group>
-      {/* Grounded Wide-Plank Hardwood Floor beneath the bookcase */}
+      {/* Single Grounded Wide-Plank Hardwood Floor spanning both Bookcase and Reading Table (zero duplicate overdraw!) */}
       <mesh
-        position={[0, floorY, 2.2]}
+        position={[0, floorY, 7.6]}
         rotation={[-Math.PI / 2, 0, 0]}
         material={floorMaterial}
         receiveShadow
       >
-        <planeGeometry args={[46, 34]} />
+        <planeGeometry args={[48, 44]} />
       </mesh>
 
       {/* Soft Ambient-Occlusion Contact Shadow anchoring the bookcase base plinth onto the floor */}
