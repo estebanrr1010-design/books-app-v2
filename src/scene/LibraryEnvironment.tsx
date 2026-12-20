@@ -8,8 +8,7 @@ import {
   SHELF_THICKNESS,
   SHELF_WIDTH,
   BOOK_GAP,
-  getBookDimensions,
-  getResponsiveShelfCameraPose
+  getBookDimensions
 } from '../books/bookUtils';
 import {
   getLibraryPMREMEnvironment,
@@ -93,6 +92,11 @@ export function SceneThemeController({
   return null;
 }
 
+// Definitive user-calibrated Shelf (0.70x) & Book Scroller (0.90x) camera multipliers
+const DEFINITIVE_SHELF_Z = 14.2 * 0.7; // 9.94
+const DEFINITIVE_PICKING_Z = 13.6 * 0.7; // 9.52
+const DEFINITIVE_SCROLLER_SCALE = 0.9;
+
 export function CameraController({
   isSelected,
   isDeleting = false,
@@ -128,8 +132,6 @@ export function CameraController({
   const wasBrowseMode = useRef(false);
   const wasIdle = useRef(false);
   const returningToNeutral = useRef(false);
-  const initializedNeutralRef = useRef(false);
-  const lastViewportAspectRef = useRef(-1);
 
   const idleElapsed = useRef(0);
   const initialIdleCamPos = useRef(new THREE.Vector3());
@@ -193,16 +195,16 @@ export function CameraController({
         centerY,
         panAmplitudeX: 0.24,
         panAmplitudeY: 0.04,
-        camZ: isMobile ? 7.6 : 4.3
+        camZ: isMobile ? 4.8 : 4.3
       };
     }
 
     const panAmplitudeX = Math.min(Math.max(0.28, spanX * 0.44), 4.6);
     const panAmplitudeY = spanY > 1.8 ? Math.min(spanY * 0.32, 1.65) : 0.05;
     const camZ = THREE.MathUtils.clamp(
-      (isMobile ? 7.4 : 3.9) + spanY * (isMobile ? 0.65 : 0.44) + Math.min(spanX * 0.14, 1.8),
-      isMobile ? 7.0 : 4.0,
-      isMobile ? 14.5 : 8.6
+      (isMobile ? 4.5 : 3.9) + spanY * 0.44 + Math.min(spanX * 0.09, 1.2),
+      4.0,
+      8.6
     );
 
     return {
@@ -230,34 +232,16 @@ export function CameraController({
     wasIdle.current = isIdle;
   }, [isIdle]);
 
-  useFrame(({ camera, size }, delta) => {
+  useFrame(({ camera }, delta) => {
     const dt = Math.min(delta, 0.05);
-    const aspect = size.height > 0 ? size.width / size.height : 1.4;
-    const shelfCam = getResponsiveShelfCameraPose(aspect, totalShelves);
     const perspCam = camera as THREE.PerspectiveCamera;
-
-    if (!initializedNeutralRef.current) {
-      initializedNeutralRef.current = true;
-      lastViewportAspectRef.current = aspect;
-      perspCam.fov = shelfCam.fov;
+    if (Math.abs(perspCam.fov - 45) > 0.04) {
+      perspCam.fov = 45;
       perspCam.updateProjectionMatrix();
-      camera.position.set(0, shelfCam.camY, shelfCam.camZ);
-      if (controlsRef.current) {
-        controlsRef.current.target.copy(VEC_ZERO);
-        controlsRef.current.update();
-      }
-    } else {
-      if (Math.abs(perspCam.fov - shelfCam.fov) > 0.04) {
-        perspCam.fov = THREE.MathUtils.lerp(perspCam.fov, shelfCam.fov, Math.min(1, dt * 8));
-        perspCam.updateProjectionMatrix();
-      }
-      if (Math.abs(aspect - lastViewportAspectRef.current) > 0.04) {
-        lastViewportAspectRef.current = aspect;
-        if (!isSelected && !isDeleting && !isBrowseMode && !isIdle) {
-          returningToNeutral.current = true;
-        }
-      }
     }
+
+    const targetNeutralZ = DEFINITIVE_SHELF_Z;
+    const targetPickingZ = DEFINITIVE_PICKING_Z;
 
     if (isDeleting) {
       wasDeleting.current = true;
@@ -274,7 +258,7 @@ export function CameraController({
     if (isPickingPosition) {
       camera.position.x = THREE.MathUtils.lerp(camera.position.x, 0, dt * 4);
       camera.position.y = THREE.MathUtils.lerp(camera.position.y, 0.1, dt * 4);
-      camera.position.z = THREE.MathUtils.lerp(camera.position.z, shelfCam.pickingZ, dt * 4);
+      camera.position.z = THREE.MathUtils.lerp(camera.position.z, targetPickingZ, dt * 4);
       if (controlsRef.current) {
         controlsRef.current.target.lerp(VEC_ZERO, dt * 4);
         controlsRef.current.update();
@@ -301,8 +285,8 @@ export function CameraController({
       }
     } else if (wasSelected.current) {
       camera.position.x = THREE.MathUtils.lerp(camera.position.x, 0, dt * 3.8);
-      camera.position.y = THREE.MathUtils.lerp(camera.position.y, shelfCam.camY, dt * 3.8);
-      camera.position.z = THREE.MathUtils.lerp(camera.position.z, shelfCam.camZ, dt * 3.8);
+      camera.position.y = THREE.MathUtils.lerp(camera.position.y, 0.15, dt * 3.8);
+      camera.position.z = THREE.MathUtils.lerp(camera.position.z, targetNeutralZ, dt * 3.8);
 
       if (controlsRef.current) {
         controlsRef.current.target.lerp(VEC_ZERO, dt * 3.8);
@@ -310,18 +294,19 @@ export function CameraController({
       }
 
       if (
-        Math.abs(camera.position.z - shelfCam.camZ) < 0.08 &&
+        Math.abs(camera.position.z - targetNeutralZ) < 0.08 &&
         Math.abs(camera.position.x) < 0.08
       ) {
         wasSelected.current = false;
       }
     } else if (isBrowseMode && browsedTargetPos) {
-      // Shift lookAt.y upward (+0.64 / +0.56) and pull back further on portrait phones so neighbor books frame cleanly
+      // Definitive 0.90x book scroller perspective distance
       const lookY = browsedTargetPos.y + (isMobile ? 0.64 : 0.56);
       SCRATCH_VEC_A.set(browsedTargetPos.x, lookY, 1.45);
-      const camDistX = THREE.MathUtils.lerp(4.9, 6.4, shelfCam.portraitT);
-      const camDistY = THREE.MathUtils.lerp(0.38, 0.42, shelfCam.portraitT);
-      const camDistZ = THREE.MathUtils.lerp(4.05, 6.25, shelfCam.portraitT);
+      const camDistX = (isMobile ? 5.4 : 4.9) * DEFINITIVE_SCROLLER_SCALE;
+      const camDistY =
+        (isMobile ? 0.34 : 0.38) * THREE.MathUtils.lerp(1, DEFINITIVE_SCROLLER_SCALE, 0.6);
+      const camDistZ = (isMobile ? 4.35 : 4.05) * DEFINITIVE_SCROLLER_SCALE;
       SCRATCH_VEC_B.set(browsedTargetPos.x + camDistX, lookY + camDistY, 1.45 + camDistZ);
 
       if (!isUserInteracting.current) {
@@ -374,18 +359,18 @@ export function CameraController({
         returningToNeutral.current = false;
         return;
       }
-      camera.position.x = THREE.MathUtils.lerp(camera.position.x, 0, dt * 4.0);
-      camera.position.y = THREE.MathUtils.lerp(camera.position.y, shelfCam.camY, dt * 4.0);
-      camera.position.z = THREE.MathUtils.lerp(camera.position.z, shelfCam.camZ, dt * 4.0);
+      camera.position.x = THREE.MathUtils.lerp(camera.position.x, 0, dt * 5.2);
+      camera.position.y = THREE.MathUtils.lerp(camera.position.y, 0.15, dt * 5.2);
+      camera.position.z = THREE.MathUtils.lerp(camera.position.z, targetNeutralZ, dt * 5.2);
 
       if (controlsRef.current) {
-        controlsRef.current.target.lerp(VEC_ZERO, dt * 4.0);
+        controlsRef.current.target.lerp(VEC_ZERO, dt * 5.2);
         controlsRef.current.update();
       }
 
       if (
-        Math.abs(camera.position.z - shelfCam.camZ) < 0.08 &&
-        Math.abs(camera.position.x) < 0.08
+        Math.abs(camera.position.z - targetNeutralZ) < 0.06 &&
+        Math.abs(camera.position.x) < 0.06
       ) {
         returningToNeutral.current = false;
       }
@@ -1162,12 +1147,12 @@ export const ArchitecturalBookcase = React.memo(function ArchitecturalBookcase({
     <group>
       {/* Single Grounded Wide-Plank Hardwood Floor spanning both Bookcase and Reading Table (zero duplicate overdraw!) */}
       <mesh
-        position={[0, floorY, 15.0]}
+        position={[0, floorY, 8.2]}
         rotation={[-Math.PI / 2, 0, 0]}
         material={floorMaterial}
         receiveShadow
       >
-        <planeGeometry args={[58, 64]} />
+        <planeGeometry args={[50, 48]} />
       </mesh>
 
       {/* Soft Ambient-Occlusion Contact Shadow anchoring the bookcase base plinth onto the floor */}

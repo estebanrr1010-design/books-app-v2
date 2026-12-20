@@ -161,6 +161,9 @@ export function ReadingRoomView({
       if (filterMode === 'hardcover') {
         return getBookDimensions(b).isHardcover;
       }
+      if (filterMode === 'favorite') {
+        return Boolean(b.isFavorite || b.readingStatus === 'favorite');
+      }
       if (filterMode !== 'all') {
         return (b.readingStatus || 'unread') === filterMode;
       }
@@ -778,8 +781,13 @@ export function ReadingRoomView({
 
                   {/* Clean Emoji Footer Row */}
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ fontSize: 11.5, color: isLight ? '#b07d2b' : '#d9a962' }}>
-                      {'★'.repeat(book.rating)}
+                    <span style={{ fontSize: 11.5, color: isLight ? '#b07d2b' : '#d9a962', display: 'flex', alignItems: 'center', gap: 5 }}>
+                      <span>{'★'.repeat(book.rating)}</span>
+                      {(book.isFavorite || book.readingStatus === 'favorite') && (
+                        <span style={{ color: '#f39cb4', fontSize: 12.5 }} title="Favorite">
+                          ♥
+                        </span>
+                      )}
                     </span>
 
                     <div style={{ display: 'flex', gap: 6 }}>
@@ -991,9 +999,14 @@ export function ReadingRoomView({
                   : statusKey === 'favorite'
                   ? 'Favorite'
                   : 'To Read';
-              const hasRealSynopsis =
-                Boolean(activeSpectrumBook.review) &&
-                activeSpectrumBook.review.trim() !== 'No publisher synopsis recorded.';
+              const userReviewText = (activeSpectrumBook.personalNotes || '').trim();
+              const pubSynopsisText =
+                activeSpectrumBook.review &&
+                activeSpectrumBook.review.trim() !== 'No publisher synopsis recorded.'
+                  ? activeSpectrumBook.review.trim()
+                  : '';
+              const combinedSpectrumText = userReviewText || pubSynopsisText;
+              const hasRealSynopsis = Boolean(combinedSpectrumText);
 
               const pillBadgeStyle: CSSProperties = {
                 fontSize: 11,
@@ -1154,6 +1167,20 @@ export function ReadingRoomView({
                           >
                             {statusLabel}
                           </span>
+
+                          {(activeSpectrumBook.isFavorite ||
+                            activeSpectrumBook.readingStatus === 'favorite') && (
+                            <span
+                              style={{
+                                ...pillBadgeStyle,
+                                background: 'rgba(247, 184, 201, 0.24)',
+                                border: '1px solid rgba(247, 184, 201, 0.5)',
+                                color: isLight ? '#9c2d4b' : '#f9c2d1'
+                              }}
+                            >
+                              ♥ Favorite
+                            </span>
+                          )}
 
                           <span style={pillBadgeStyle}>
                             {activeSpectrumBook.pageCount || 300} p ·{' '}
@@ -1327,9 +1354,9 @@ export function ReadingRoomView({
                               })
                         }}
                       >
-                        {activeSpectrumBook.review}
+                        {combinedSpectrumText}
                       </div>
-                      {activeSpectrumBook.review.length > 135 && (
+                      {combinedSpectrumText.length > 135 && (
                         <div
                           style={{
                             fontSize: 11,

@@ -5,9 +5,7 @@ import * as THREE from 'three';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   db,
-  type BindingFinish,
   type BookPageEntry,
-  type FoilStyle,
   type ReadingStatus,
   type SavedBook
 } from './db';
@@ -35,8 +33,11 @@ import {
   type LampMood
 } from './scene/LibraryEnvironment';
 import { BookMesh, type LiveBookPose } from './scene/BookMesh';
-import { AddBookModal, type AddBookSavePayload } from './scanner/IsbnScannerModal';
-import { SpineScannerModal } from './scanner/SpineScannerModal';
+import {
+  AddBookModal,
+  type AddBookSavePayload,
+  type EditBookSavePayload
+} from './scanner/IsbnScannerModal';
 import { OpenBookStudio } from './components/OpenBookStudio';
 import { ReadingRoomView } from './views/ReadingRoomView';
 import { ShelvesView } from './views/ShelvesView';
@@ -320,7 +321,7 @@ function MainShelfApp() {
   const [pageTurnSignal, setPageTurnSignal] = useState(0);
   const [showDetailsSheet, setShowDetailsSheet] = useState(false);
   const [isActionMenuOpen, setIsActionMenuOpen] = useState(false);
-  const [isEditingSpineOpen, setIsEditingSpineOpen] = useState(false);
+  const [modalEditingBook, setModalEditingBook] = useState<SavedBook | null>(null);
   const [activeDeleteRun, setActiveDeleteRun] = useState<TrashcanDeleteRunSpec | null>(null);
   const deleteRunCounterRef = useRef(1);
   const isDeletingBook = activeDeleteRun !== null;
@@ -857,6 +858,7 @@ function MainShelfApp() {
       bindingFinish,
       readingStatus,
       rating,
+      personalNotes,
       spineUrl,
       spineDominantColor
     } = payload;
@@ -877,7 +879,8 @@ function MainShelfApp() {
       ...(spineDominantColor ? { extractedColor: spineDominantColor } : {}),
       color: spineDominantColor || (theme === 'light' ? '#8a5c38' : '#4a372c'),
       rating,
-      review: resolvedBook.blurb || 'No publisher synopsis recorded.',
+      review: resolvedBook.blurb || '',
+      personalNotes: personalNotes || '',
       pageCount,
       format,
       bindingFinish,
@@ -902,6 +905,27 @@ function MainShelfApp() {
       startPlacingBook(newlyAdded, { row: centerRow, slot: centerSlot });
     }
   };
+
+  const handleUpdateExistingBook = useCallback(async (payload: EditBookSavePayload) => {
+    audioManager.playButtonHum();
+    const existing = await db.books.get(payload.bookId);
+    await db.books.update(payload.bookId, {
+      title: payload.title,
+      author: payload.author,
+      isbn: payload.isbn,
+      pageCount: payload.pageCount,
+      format: payload.format,
+      readingStatus: payload.readingStatus,
+      rating: payload.rating,
+      personalNotes: payload.personalNotes,
+      review: payload.review,
+      spineUrl: payload.spineUrl,
+      ...(payload.spineDominantColor && !existing?.extractedColor
+        ? { extractedColor: payload.spineDominantColor }
+        : {})
+    });
+    setModalEditingBook(null);
+  }, []);
 
   const handleMoveBook = async (bookToMove: SavedBook, newRow: number, newSlot: number) => {
     if (!bookToMove.id) return;
@@ -2343,7 +2367,7 @@ function MainShelfApp() {
                     onClick={() => {
                       audioManager.playButtonHum();
                       setIsActionMenuOpen(false);
-                      setIsEditingSpineOpen(true);
+                      setModalEditingBook(activeBook);
                     }}
                     style={{
                       display: 'flex',
@@ -2360,34 +2384,8 @@ function MainShelfApp() {
                       textAlign: 'left'
                     }}
                   >
-                    <span>📷 {activeBook.spineUrl ? 'Rescan Spine' : 'Scan Spine'}</span>
+                    <span>✏️ Edit Book</span>
                   </button>
-
-                  {activeBook.spineUrl && (
-                    <button
-                      onClick={() => {
-                        if (activeBook.id) {
-                          audioManager.playButtonHum();
-                          db.books.update(activeBook.id, { spineUrl: undefined });
-                        }
-                        setIsActionMenuOpen(false);
-                      }}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        padding: '8px 12px',
-                        borderRadius: 13,
-                        border: 'none',
-                        background: 'transparent',
-                        color: '#a39a90',
-                        fontSize: 12,
-                        cursor: 'pointer',
-                        textAlign: 'left'
-                      }}
-                    >
-                      ↺ Reset to Default Spine
-                    </button>
-                  )}
 
                   <button
                     onClick={() => {
@@ -2454,167 +2452,290 @@ function MainShelfApp() {
             />
           )}
 
-          {/* COMPACT INFO & MATERIAL POPUP (Gentle bottom height on mobile so book isn't pushed high!) */}
-          {activeBook && !isBookOpen && showDetailsSheet && !isDeletingBook && !isEditingOrAdding && (
-            <div
-              onPointerDown={(e) => e.stopPropagation()}
-              style={{
-                position: 'absolute',
-                left: isMobile ? 12 : 'auto',
-                right: isMobile ? 12 : 28,
-                top: isMobile ? 'auto' : '50%',
-                bottom: isMobile ? 'calc(env(safe-area-inset-bottom, 16px) + 82px)' : 'auto',
-                transform: isMobile ? 'none' : 'translateY(-50%)',
-                width: isMobile ? 'calc(100vw - 24px)' : 332,
-                maxHeight: isMobile ? '28vh' : '70vh',
-                boxSizing: 'border-box',
-                display: 'flex',
-                flexDirection: 'column',
-                background: 'rgba(22, 19, 17, 0.92)',
-                backdropFilter: 'blur(32px)',
-                border: uiPillBorder,
-                borderRadius: 22,
-                padding: isMobile ? '13px 16px' : '18px 20px',
-                color: '#f5f0e8',
-                boxShadow: '0 24px 56px rgba(0, 0, 0, 0.78)',
-                zIndex: 75
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8, marginBottom: 2 }}>
-                <div style={{ fontSize: 15.5, fontWeight: 700, color: '#f5f0e8', lineHeight: 1.25 }}>
-                  {activeBook.title}
-                </div>
-                <button
-                  onClick={() => setShowDetailsSheet(false)}
+          {/* BOOK INFO POPUP: Title, Author, Pages, ISBN, Rating, Current Reading Status, Description/Review & Top-Right Light-Pink Favorite Heart Circle */}
+          {activeBook && !isBookOpen && showDetailsSheet && !isDeletingBook && !isEditingOrAdding && (() => {
+            const isBookFav = Boolean(
+              activeBook.isFavorite || activeBook.readingStatus === 'favorite'
+            );
+            const rawStatus =
+              activeBook.readingStatus === 'favorite'
+                ? 'reading'
+                : activeBook.readingStatus || 'unread';
+            const statusText =
+              rawStatus === 'reading'
+                ? 'Reading'
+                : rawStatus === 'finished'
+                ? 'Finished'
+                : 'To Read';
+            const cleanUserReview = (activeBook.personalNotes || '').trim();
+            const cleanDescription =
+              activeBook.review &&
+              activeBook.review.trim() !== 'No publisher synopsis recorded.'
+                ? activeBook.review.trim()
+                : '';
+
+            return (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                style={{
+                  position: 'absolute',
+                  left: isMobile ? 12 : 'auto',
+                  right: isMobile ? 12 : 28,
+                  top: isMobile ? 'auto' : '50%',
+                  bottom: isMobile ? 'calc(env(safe-area-inset-bottom, 16px) + 82px)' : 'auto',
+                  transform: isMobile ? 'none' : 'translateY(-50%)',
+                  width: isMobile ? 'calc(100% - 24px)' : 342,
+                  maxHeight: isMobile ? '33vh' : '70vh',
+                  boxSizing: 'border-box',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  background: 'rgba(22, 19, 17, 0.92)',
+                  backdropFilter: 'blur(32px)',
+                  border: uiPillBorder,
+                  borderRadius: 22,
+                  padding: isMobile ? '14px 16px' : '18px 20px',
+                  color: '#f5f0e8',
+                  boxShadow: '0 24px 56px rgba(0, 0, 0, 0.78)',
+                  zIndex: 75
+                }}
+              >
+                {/* Header: Book Title & Author + Top-Right Light-Pink Favorite Heart Circle */}
+                <div
                   style={{
-                    background: 'transparent',
-                    border: 'none',
-                    color: '#a39a90',
-                    cursor: 'pointer',
-                    fontSize: 15,
-                    padding: 0
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'flex-start',
+                    gap: 10,
+                    marginBottom: 8
                   }}
                 >
-                  ✕
-                </button>
-              </div>
-
-              <div style={{ fontSize: 12, color: '#a39a90', marginBottom: 8 }}>
-                {activeBook.author}
-                {activeBook.pageCount ? ` · ${activeBook.pageCount} p` : ''}
-              </div>
-
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                <div style={{ display: 'flex', gap: 4, cursor: 'pointer', fontSize: 15 }}>
-                  {[1, 2, 3, 4, 5].map((s) => (
-                    <span
-                      key={s}
-                      onClick={() => {
-                        if (activeBook.id) {
-                          audioManager.playButtonHum();
-                          db.books.update(activeBook.id, { rating: s });
-                        }
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div
+                      style={{
+                        fontSize: 16,
+                        fontWeight: 700,
+                        color: '#f5f0e8',
+                        lineHeight: 1.26
                       }}
-                      style={{ color: s <= activeBook.rating ? '#d9a962' : '#4a433d' }}
                     >
-                      ★
-                    </span>
-                  ))}
+                      {activeBook.title}
+                    </div>
+                    <div style={{ fontSize: 12.5, color: '#b5aba0', marginTop: 2 }}>
+                      {activeBook.author}
+                    </div>
+                  </div>
+
+                  {/* Top-Right Little Heart Circle -> Turns Light Pink when Favorite! */}
+                  <button
+                    onClick={() => {
+                      if (activeBook.id !== undefined) {
+                        audioManager.playButtonHum();
+                        const nextFav = !isBookFav;
+                        const cleanSt: ReadingStatus =
+                          activeBook.readingStatus === 'favorite'
+                            ? 'reading'
+                            : activeBook.readingStatus || 'unread';
+                        db.books.update(activeBook.id, {
+                          isFavorite: nextFav,
+                          readingStatus: cleanSt
+                        });
+                      }
+                    }}
+                    title={isBookFav ? 'Remove from Favorites' : 'Mark as Favorite'}
+                    style={{
+                      width: 34,
+                      height: 34,
+                      borderRadius: '50%',
+                      flexShrink: 0,
+                      border: isBookFav
+                        ? '1px solid #ffe0e9'
+                        : '1px solid rgba(255, 248, 240, 0.22)',
+                      background: isBookFav ? '#f7b8c9' : 'rgba(255, 248, 240, 0.08)',
+                      color: isBookFav ? '#701830' : '#cfc6bc',
+                      boxShadow: isBookFav
+                        ? '0 0 14px rgba(247, 184, 201, 0.48)'
+                        : 'none',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                      padding: 0,
+                      transition: 'all 0.2s ease'
+                    }}
+                  >
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill={isBookFav ? 'currentColor' : 'none'}
+                      stroke="currentColor"
+                      strokeWidth="2.1"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
+                    </svg>
+                  </button>
                 </div>
 
-                {activeBook.isbn && (
-                  <span style={{ fontSize: 11, color: '#787067' }}>{activeBook.isbn}</span>
-                )}
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6, marginBottom: 8 }}>
-                <select
-                  value={activeBook.bindingFinish || 'auto'}
-                  onChange={(e) => {
-                    if (activeBook.id) {
-                      audioManager.playButtonHum();
-                      db.books.update(activeBook.id, {
-                        bindingFinish: e.target.value as BindingFinish
-                      });
-                    }
-                  }}
+                {/* Rating Stars + Current Reading Setting + Pages + ISBN Info Pills */}
+                <div
                   style={{
-                    padding: '5px 6px',
-                    borderRadius: 8,
-                    background: '#24201d',
-                    border: '1px solid rgba(255,248,240,0.14)',
-                    color: '#e7dfd5',
-                    fontSize: 11,
-                    outline: 'none'
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    gap: 7,
+                    marginBottom: 10,
+                    paddingBottom: 9,
+                    borderBottom: '1px solid rgba(255, 248, 240, 0.10)'
                   }}
                 >
-                  <option value="auto">Auto</option>
-                  <option value="cloth">Cloth</option>
-                  <option value="leather">Leather</option>
-                  <option value="glossy">Glossy</option>
-                  <option value="matte">Matte</option>
-                </select>
+                  <div style={{ display: 'flex', gap: 3, cursor: 'pointer', fontSize: 14.5, marginRight: 2 }}>
+                    {[1, 2, 3, 4, 5].map((s) => (
+                      <span
+                        key={s}
+                        onClick={() => {
+                          if (activeBook.id) {
+                            audioManager.playButtonHum();
+                            db.books.update(activeBook.id, { rating: s });
+                          }
+                        }}
+                        style={{ color: s <= activeBook.rating ? '#d9a962' : '#4a433d' }}
+                      >
+                        ★
+                      </span>
+                    ))}
+                  </div>
 
-                <select
-                  value={activeBook.foilStyle || 'auto'}
-                  onChange={(e) => {
-                    if (activeBook.id) {
-                      audioManager.playButtonHum();
-                      db.books.update(activeBook.id, {
-                        foilStyle: e.target.value as FoilStyle
-                      });
-                    }
-                  }}
+                  <span
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 600,
+                      padding: '2.5px 9px',
+                      borderRadius: 999,
+                      background:
+                        rawStatus === 'reading'
+                          ? 'rgba(132, 169, 140, 0.22)'
+                          : rawStatus === 'finished'
+                          ? 'rgba(217, 169, 98, 0.18)'
+                          : 'rgba(255, 248, 240, 0.08)',
+                      border: '1px solid rgba(255, 248, 240, 0.14)',
+                      color:
+                        rawStatus === 'reading'
+                          ? '#d0e6d5'
+                          : rawStatus === 'finished'
+                          ? '#eed2a2'
+                          : '#cfc6bc'
+                    }}
+                  >
+                    {statusText}
+                  </span>
+
+                  <span
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 500,
+                      padding: '2.5px 8px',
+                      borderRadius: 999,
+                      background: 'rgba(255, 248, 240, 0.06)',
+                      border: '1px solid rgba(255, 248, 240, 0.10)',
+                      color: '#bfb6ab'
+                    }}
+                  >
+                    {activeBook.pageCount || 300} p
+                  </span>
+
+                  {activeBook.isbn && (
+                    <span
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 500,
+                        padding: '2.5px 8px',
+                        borderRadius: 999,
+                        background: 'rgba(255, 248, 240, 0.06)',
+                        border: '1px solid rgba(255, 248, 240, 0.10)',
+                        color: '#9e958a'
+                      }}
+                    >
+                      ISBN {activeBook.isbn}
+                    </span>
+                  )}
+                </div>
+
+                {/* Scrollable Review & Description */}
+                <div
+                  className="seamless-glass-scroll"
                   style={{
-                    padding: '5px 6px',
-                    borderRadius: 8,
-                    background: '#24201d',
-                    border: '1px solid rgba(255,248,240,0.14)',
-                    color: '#e7dfd5',
-                    fontSize: 11,
-                    outline: 'none'
+                    overflowY: 'auto',
+                    flex: 1,
+                    paddingRight: 4,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8
                   }}
                 >
-                  <option value="auto">Foil</option>
-                  <option value="gold">Gold</option>
-                  <option value="silver">Silver</option>
-                  <option value="ink">Ink</option>
-                </select>
+                  {cleanUserReview && (
+                    <div>
+                      {cleanDescription && (
+                        <div
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: 700,
+                            letterSpacing: '0.04em',
+                            textTransform: 'uppercase',
+                            color: '#b8ae9f',
+                            marginBottom: 3
+                          }}
+                        >
+                          Review
+                        </div>
+                      )}
+                      <p style={{ margin: 0, color: '#ece5dc', lineHeight: 1.5, fontSize: 12.5 }}>
+                        {cleanUserReview}
+                      </p>
+                    </div>
+                  )}
 
-                <select
-                  value={activeBook.readingStatus || 'unread'}
-                  onChange={(e) => {
-                    if (activeBook.id) {
-                      audioManager.playButtonHum();
-                      db.books.update(activeBook.id, {
-                        readingStatus: e.target.value as ReadingStatus
-                      });
-                    }
-                  }}
-                  style={{
-                    padding: '5px 6px',
-                    borderRadius: 8,
-                    background: '#24201d',
-                    border: '1px solid rgba(255,248,240,0.14)',
-                    color: '#e7dfd5',
-                    fontSize: 11,
-                    outline: 'none'
-                  }}
-                >
-                  <option value="reading">Reading</option>
-                  <option value="finished">Finished</option>
-                  <option value="unread">To Read</option>
-                  <option value="favorite">Favorite</option>
-                </select>
-              </div>
+                  {cleanDescription && (
+                    <div>
+                      {cleanUserReview && (
+                        <div
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: 700,
+                            letterSpacing: '0.04em',
+                            textTransform: 'uppercase',
+                            color: '#9e9488',
+                            marginBottom: 3,
+                            marginTop: 2
+                          }}
+                        >
+                          Description
+                        </div>
+                      )}
+                      <p style={{ margin: 0, color: '#cfc7bd', lineHeight: 1.5, fontSize: 12.5 }}>
+                        {cleanDescription}
+                      </p>
+                    </div>
+                  )}
 
-              <div className="seamless-glass-scroll" style={{ overflowY: 'auto', flex: 1, paddingRight: 4 }}>
-                <p style={{ margin: 0, color: '#cfc7bd', lineHeight: 1.5, fontSize: 12.5 }}>
-                  {activeBook.review}
-                </p>
+                  {!cleanUserReview && !cleanDescription && (
+                    <p
+                      style={{
+                        margin: 0,
+                        color: '#8c8379',
+                        lineHeight: 1.5,
+                        fontSize: 12,
+                        fontStyle: 'italic'
+                      }}
+                    >
+                      No review or description yet.
+                    </p>
+                  )}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </>
       )}
 
@@ -3140,7 +3261,7 @@ function MainShelfApp() {
                   alignItems: 'center',
                   gap: 12,
                   zIndex: 96,
-                  width: 'calc(100vw - 28px)',
+                  width: 'calc(100% - 28px)',
                   maxWidth: 360,
                   userSelect: 'none'
                 }}
@@ -3567,7 +3688,7 @@ function MainShelfApp() {
                 position: 'absolute',
                 bottom: isMobile ? 'calc(env(safe-area-inset-bottom, 16px) + 76px)' : 94,
                 right: isMobile ? 16 : 32,
-                width: isMobile ? 'calc(100vw - 32px)' : 290,
+                width: isMobile ? 'calc(100% - 32px)' : 290,
                 maxWidth: 300,
                 background: 'rgba(22, 19, 17, 0.95)',
                 backdropFilter: 'blur(32px) saturate(210%)',
@@ -3795,7 +3916,7 @@ function MainShelfApp() {
         <Canvas
           frameloop={activeTab === 'shelf' && !isDocHidden ? 'always' : 'never'}
           dpr={[1, Math.min(typeof window !== 'undefined' ? window.devicePixelRatio : 1, isMobile ? 1.3 : 1.5)]}
-          camera={{ position: [0, 0.15, 14.2], fov: 45 }}
+          camera={{ position: [0, 0.15, 9.94], fov: 45 }}
           shadows
           gl={{
             powerPreference: 'high-performance',
@@ -3973,7 +4094,7 @@ function MainShelfApp() {
               enabled={!selectedId && !isDeletingBook && !isHoldingPlacingBook && !isIdle}
               maxPolarAngle={Math.PI / 2 - 0.03}
               minDistance={3.5}
-              maxDistance={38}
+              maxDistance={24}
               onStart={() => {
                 isUserInteracting.current = true;
               }}
@@ -3985,30 +4106,19 @@ function MainShelfApp() {
         </Canvas>
       </div>
 
-      {/* ADD BOOK MODAL */}
+      {/* ADD OR EDIT BOOK MODAL */}
       <AddBookModal
-        isOpen={isModalOpen}
+        isOpen={isModalOpen || modalEditingBook !== null}
         isLight={isLight}
         isMobile={isMobile}
         uiPillBorder={uiPillBorder}
-        onClose={() => setIsModalOpen(false)}
-        onSaveBook={handleSaveNewBook}
-      />
-
-      {/* EDIT EXISTING BOOK SPINE SCANNER MODAL */}
-      <SpineScannerModal
-        isOpen={isEditingSpineOpen && activeBook !== null}
-        onCancel={() => setIsEditingSpineOpen(false)}
-        onConfirmSpine={async (spineUrl, domColor) => {
-          if (activeBook?.id) {
-            await db.books.update(activeBook.id, {
-              spineUrl,
-              // Only update fallback spine color if book had no extracted cover color so front cover trim stays consistent
-              ...(activeBook.extractedColor ? {} : { extractedColor: domColor })
-            });
-          }
-          setIsEditingSpineOpen(false);
+        bookToEdit={modalEditingBook}
+        onClose={() => {
+          setIsModalOpen(false);
+          setModalEditingBook(null);
         }}
+        onSaveBook={handleSaveNewBook}
+        onUpdateBook={handleUpdateExistingBook}
       />
     </div>
   );

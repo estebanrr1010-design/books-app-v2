@@ -7,8 +7,7 @@ import {
   getBookDimensions,
   getBookcaseFloorY,
   getFoilColors,
-  getInstantCoverSrc,
-  getResponsiveShelfCameraPose
+  getInstantCoverSrc
 } from '../books/bookUtils';
 import { audioManager } from '../audio/SoundSystem';
 import {
@@ -38,6 +37,11 @@ export interface ReadingTableSessionSpec {
   startScale: number;
 }
 
+// Definitive user-calibrated camera multipliers
+const DEFINITIVE_FLIGHT_SCALE = 0.65;
+const DEFINITIVE_CHOICE_SCALE = 0.90;
+const DEFINITIVE_READING_SCALE = 0.85;
+
 const DARK_TABLE_WOOD = new THREE.Color('#704f38');
 const LIGHT_TABLE_WOOD = new THREE.Color('#e2ccb0');
 const DARK_TABLE_TRIM = new THREE.Color('#5a3e2b');
@@ -49,11 +53,12 @@ const LAMP_SHADE_OFF = new THREE.Color('#e5ddd0');
 const LAMP_BULB_ON = new THREE.Color('#fff5d6');
 const LAMP_BULB_OFF = new THREE.Color('#cfc8bc');
 
+// Definitive 0.70x main shelf neutral camera distance (14.2 * 0.70 = 9.94)
+const VEC_SHELF_NEUTRAL_CAM = new THREE.Vector3(0, 0.15, 9.94);
 const VEC_SHELF_NEUTRAL_LOOK = new THREE.Vector3(0, 0, 0);
 
-// Center of the reading table sitting across from the bookcase on the shared hardwood floor
-// (Placed at z = 29.5 so table front edge z = 27.25 stays strictly behind mobile neutral shelf camera z <= 26.0!)
-const TABLE_CENTER_Z = 29.5;
+// Cozy study room table distance across from the bookcase (hidden while idle on the main shelf!)
+const TABLE_CENTER_Z = 16.4;
 const TABLE_SURFACE_OFFSET_Y = 3.02;
 
 function smootherstep01(x: number): number {
@@ -458,21 +463,23 @@ function createTurnedLampGeometries() {
   return { baseGeom, shadeGeom };
 }
 
-// Builds cotton-rag archival cream page texture matched 1:1 to the physical 3D pageAspect (pw / ph)
-// so circles & logos are 100.00% geometrically round (NEVER elongated!) with crisp "Timer" & "Stopwatch" titles!
+// High-DPI (1800px) cotton-rag archival cream page texture matched 1:1 to physical 3D pageAspect (pw / ph)
+// so circles, icons & titles are razor-sharp (zero pixelation!), larger on the page, and 100% geometrically round!
 function createTableOpenPageTexture(
   kind: 'choice-timer' | 'choice-stopwatch' | 'blank-left' | 'blank-right',
   isInvertedActive: boolean,
   pageAspect: number
 ): THREE.CanvasTexture {
   const safeAspect = THREE.MathUtils.clamp(pageAspect || 0.7, 0.52, 0.95);
-  const canvasH = 820;
+  const canvasH = 1800;
   const canvasW = Math.round(canvasH * safeAspect);
 
   const canvas = document.createElement('canvas');
   canvas.width = canvasW;
   canvas.height = canvasH;
   const ctx = canvas.getContext('2d')!;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
   // Warm archival cotton-rag cream paper base
   ctx.fillStyle = '#f6efe0';
@@ -484,16 +491,16 @@ function createTableOpenPageTexture(
     pSeed = (pSeed * 16807) % 2147483647;
     return (pSeed - 1) / 2147483646;
   };
-  for (let y = 4; y < canvasH; y += 6) {
+  for (let y = 8; y < canvasH; y += 13) {
     ctx.fillStyle = 'rgba(120, 96, 68, 0.018)';
-    ctx.fillRect(0, y, canvasW, 1);
+    ctx.fillRect(0, y, canvasW, 2);
   }
-  for (let i = 0; i < 900; i++) {
+  for (let i = 0; i < 1400; i++) {
     const fx = pRand() * canvasW;
     const fy = pRand() * canvasH;
     ctx.fillStyle =
-      pRand() > 0.5 ? 'rgba(115, 90, 62, 0.035)' : 'rgba(255, 252, 245, 0.05)';
-    ctx.fillRect(fx, fy, 1.6, 1.6);
+      pRand() > 0.5 ? 'rgba(115, 90, 62, 0.032)' : 'rgba(255, 252, 245, 0.048)';
+    ctx.fillRect(fx, fy, 3, 3);
   }
 
   // Realistic 3D page-roll & spine-gutter shading across the sheet width
@@ -523,56 +530,56 @@ function createTableOpenPageTexture(
   if (kind === 'blank-left' || kind === 'blank-right') {
     // Delicate classic book margin rule & small roman folio mark so open reading pages feel authentic
     const marginX = Math.round(canvasW * 0.14);
-    ctx.strokeStyle = 'rgba(94, 75, 54, 0.15)';
-    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = 'rgba(94, 75, 54, 0.16)';
+    ctx.lineWidth = 3.0;
     ctx.beginPath();
-    ctx.moveTo(marginX, 88);
-    ctx.lineTo(canvasW - marginX, 88);
+    ctx.moveTo(marginX, 192);
+    ctx.lineTo(canvasW - marginX, 192);
     ctx.stroke();
 
-    ctx.fillStyle = 'rgba(94, 75, 54, 0.38)';
-    ctx.font = '500 20px "Plus Jakarta Sans", Georgia, serif';
+    ctx.fillStyle = 'rgba(94, 75, 54, 0.40)';
+    ctx.font = '500 44px "Plus Jakarta Sans", Georgia, serif';
     ctx.textAlign = 'center';
-    ctx.fillText(kind === 'blank-left' ? 'i' : 'ii', canvasW * 0.5, canvasH - 72);
+    ctx.fillText(kind === 'blank-left' ? 'i' : 'ii', canvasW * 0.5, canvasH - 156);
   } else {
-    // Perfectly round 1:1 circle + crisp "Timer" / "Stopwatch" title!
-    const cx = isLeftSide ? canvasW * 0.47 : canvasW * 0.53;
-    const cy = canvasH * 0.465;
-    const baseR = Math.round(Math.min(canvasW * 0.255, 134));
-    const radius = isInvertedActive ? baseR + 4 : baseR;
+    // Larger, high-contrast, razor-sharp 1:1 round circle + bold legible "Timer" / "Stopwatch" title!
+    const cx = isLeftSide ? canvasW * 0.475 : canvasW * 0.525;
+    const cy = canvasH * 0.445;
+    const baseR = Math.round(Math.min(canvasW * 0.34, 415));
+    const radius = isInvertedActive ? baseR + 10 : baseR;
 
     ctx.save();
     if (isInvertedActive) {
-      ctx.shadowColor = 'rgba(20, 16, 13, 0.24)';
-      ctx.shadowBlur = 24;
-      ctx.shadowOffsetY = 7;
+      ctx.shadowColor = 'rgba(20, 16, 13, 0.28)';
+      ctx.shadowBlur = 46;
+      ctx.shadowOffsetY = 14;
     }
 
     ctx.beginPath();
     ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-    ctx.fillStyle = isInvertedActive ? '#171412' : '#fcfaf4';
+    ctx.fillStyle = isInvertedActive ? '#151210' : '#fdfbf5';
     ctx.fill();
 
     ctx.shadowColor = 'transparent';
-    ctx.lineWidth = 3.8;
-    ctx.strokeStyle = '#171412';
+    ctx.lineWidth = 10.5;
+    ctx.strokeStyle = '#151210';
     ctx.stroke();
     ctx.restore();
 
-    // Proportional vector emblem centered inside the round circle
-    const iconScale = baseR / 112;
+    // Large, crisp vector emblem centered inside the round circle
+    const iconScale = baseR / 96;
     ctx.save();
     ctx.translate(cx, cy);
     ctx.scale(iconScale, iconScale);
-    const fg = isInvertedActive ? '#faf7f0' : '#171412';
+    const fg = isInvertedActive ? '#fdfaf3' : '#151210';
     ctx.strokeStyle = fg;
     ctx.fillStyle = fg;
-    ctx.lineWidth = 4.2;
+    ctx.lineWidth = 4.8;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
     if (kind === 'choice-timer') {
-      // Balanced round-proportioned Hourglass Logo
+      // Crisp Hourglass Logo
       ctx.beginPath();
       ctx.moveTo(-34, -40);
       ctx.lineTo(34, -40);
@@ -589,14 +596,14 @@ function createTableOpenPageTexture(
       ctx.bezierCurveTo(-5, 5, -28, 11, -28, 40);
       ctx.stroke();
 
-      ctx.globalAlpha = isInvertedActive ? 0.88 : 0.72;
+      ctx.globalAlpha = isInvertedActive ? 0.92 : 0.80;
       ctx.beginPath();
-      ctx.moveTo(-20, 35);
-      ctx.quadraticCurveTo(0, 19, 20, 35);
+      ctx.moveTo(-21, 35);
+      ctx.quadraticCurveTo(0, 18, 21, 35);
       ctx.closePath();
       ctx.fill();
     } else {
-      // Perfectly round Mechanical Stopwatch Logo
+      // Crisp Mechanical Stopwatch Logo
       ctx.beginPath();
       ctx.arc(0, 5, 39, 0, Math.PI * 2);
       ctx.stroke();
@@ -604,41 +611,44 @@ function createTableOpenPageTexture(
       ctx.beginPath();
       ctx.moveTo(0, -34);
       ctx.lineTo(0, -47);
-      ctx.moveTo(-12, -47);
-      ctx.lineTo(12, -47);
+      ctx.moveTo(-13, -47);
+      ctx.lineTo(13, -47);
       ctx.moveTo(27, -22);
       ctx.lineTo(37, -32);
       ctx.stroke();
 
       ctx.beginPath();
       ctx.moveTo(0, 5);
-      ctx.lineTo(0, -19);
+      ctx.lineTo(0, -20);
       ctx.moveTo(0, 5);
-      ctx.lineTo(17, 14);
+      ctx.lineTo(18, 15);
       ctx.stroke();
 
       ctx.beginPath();
-      ctx.arc(0, 5, 3.8, 0, Math.PI * 2);
+      ctx.arc(0, 5, 4.4, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
 
-    // Clean Editorial Title ("Timer" / "Stopwatch") beneath the round circle!
+    // Bold, large, crystal-clear Editorial Title ("Timer" / "Stopwatch") beneath the circle!
     ctx.save();
-    ctx.fillStyle = isInvertedActive ? '#14110f' : '#261e18';
+    ctx.fillStyle = '#151210';
     ctx.textAlign = 'center';
-    ctx.font = '600 32px "Plus Jakarta Sans", -apple-system, sans-serif';
+    ctx.textBaseline = 'top';
+    ctx.font = '700 94px "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif';
     ctx.fillText(
       kind === 'choice-timer' ? 'Timer' : 'Stopwatch',
       cx,
-      cy + baseR + 56
+      cy + baseR + 68
     );
     ctx.restore();
   }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = 16;
   tex.needsUpdate = true;
   return tex;
 }
@@ -1183,23 +1193,23 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
     const t = stageElapsedRef.current;
 
     const aspect = size.height > 0 ? size.width / size.height : 1.4;
-    const shelfCam = getResponsiveShelfCameraPose(aspect, totalShelves);
-    const portraitT = shelfCam.portraitT;
+    const portraitT = THREE.MathUtils.clamp((1.05 - aspect) / 0.58, 0, 1);
     const perspCam = camera as THREE.PerspectiveCamera;
-    if (Math.abs(perspCam.fov - shelfCam.fov) > 0.04) {
-      perspCam.fov = THREE.MathUtils.lerp(perspCam.fov, shelfCam.fov, Math.min(1, dt * 8));
+    if (Math.abs(perspCam.fov - 45) > 0.04) {
+      perspCam.fov = 45;
       perspCam.updateProjectionMatrix();
     }
 
-    const tanHalfVFov = Math.tan(THREE.MathUtils.degToRad(perspCam.fov * 0.5));
-    const tanHalfHFov = Math.max(0.18, tanHalfVFov * aspect);
+    const flightScale = DEFINITIVE_FLIGHT_SCALE;
+    const choiceScale = DEFINITIVE_CHOICE_SCALE;
+    const readingScale = DEFINITIVE_READING_SCALE;
     const tableBookRestY = tableTopY + 0.112 + bookSpec.dim.thickness / 2;
 
     // -----------------------------------------------------------------
-    // STAGE 1: SEAMLESS ZERO-JUMP BOOK FLIGHT + WIDE PULLED-BACK TRACKING CAMERA
+    // STAGE 1: SEAMLESS ZERO-JUMP BOOK FLIGHT + DEFINITIVE 0.65x TRACKING CAMERA
     // -----------------------------------------------------------------
     if (stage === 'flying-to-table') {
-      const flightDur = 3.85;
+      const flightDur = 3.75;
       const u = THREE.MathUtils.clamp(t / flightDur, 0, 1);
       const e = smootherstep01(u);
 
@@ -1208,13 +1218,13 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
 
       p0Vec.set(...session.startPos);
       p1Vec.set(
-        session.startPos[0] * 0.45 + 2.6,
-        Math.max(session.startPos[1] + 0.55, tableTopY + 2.75),
+        session.startPos[0] * 0.4 + 2.15,
+        Math.max(session.startPos[1] + 0.4, tableTopY + 2.45),
         THREE.MathUtils.lerp(session.startPos[2], TABLE_CENTER_Z, 0.34)
       );
       p2Vec.set(
-        1.35,
-        tableTopY + 1.80,
+        1.10,
+        tableTopY + 1.55,
         THREE.MathUtils.lerp(session.startPos[2], TABLE_CENTER_Z, 0.78)
       );
       p3Vec.set(-bookSpec.coverW * 0.5, tableBookRestY, TABLE_CENTER_Z);
@@ -1240,19 +1250,22 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
         audioManager.playThump();
       }
 
-      // Aspect-aware wide crane orbit pulled well back on phones so book, bookcase & table all frame cleanly
+      // Balanced middle-ground orbital tracking camera at 45° FOV (adjustable live via flightScale!)
       const turnSin = Math.sin(e * Math.PI);
-      const orbitSideX = Math.max(10.0, 4.10 / tanHalfHFov);
-      const arrivalBackZ = Math.max(8.9, 3.85 / tanHalfHFov);
-      const arrivalY = tableTopY + THREE.MathUtils.lerp(4.45, 7.10, portraitT);
+      const orbitSideX = THREE.MathUtils.lerp(7.85, 9.25, portraitT) * flightScale;
+      const arrivalBackZ = THREE.MathUtils.lerp(7.55, 8.85, portraitT) * flightScale;
+      const arrivalY =
+        tableTopY +
+        THREE.MathUtils.lerp(3.95, 4.65, portraitT) * THREE.MathUtils.lerp(1, flightScale, 0.7);
       const arrivalZ = TABLE_CENTER_Z - arrivalBackZ;
 
       const camX = THREE.MathUtils.lerp(camStartPosRef.current.x, 0, e) + turnSin * orbitSideX;
       const camY =
         THREE.MathUtils.lerp(camStartPosRef.current.y, arrivalY, e) +
-        turnSin * THREE.MathUtils.lerp(1.05, 1.95, portraitT);
+        turnSin * THREE.MathUtils.lerp(0.65, 0.95, portraitT);
       const camZ =
-        THREE.MathUtils.lerp(camStartPosRef.current.z, arrivalZ, e) - turnSin * 2.1;
+        THREE.MathUtils.lerp(camStartPosRef.current.z, arrivalZ, e) -
+        turnSin * (1.35 * flightScale);
 
       camera.position.set(camX, camY, camZ);
 
@@ -1279,7 +1292,7 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
     }
 
     // -----------------------------------------------------------------
-    // STAGE 2: ZERO-CLIPPING BOOK OPEN + ASPECT-AWARE PARALLEL-TO-PAGES VIEW
+    // STAGE 2: ZERO-CLIPPING BOOK OPEN + MIDDLE-GROUND PARALLEL-TO-PAGES VIEW
     // -----------------------------------------------------------------
     if (stage === 'choosing-mode') {
       if (!playedOpenRustleRef.current) {
@@ -1299,11 +1312,11 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       if (tableOpenBookGroupRef.current) tableOpenBookGroupRef.current.visible = true;
       applyZeroClippingBookOpenPose(openP, bookSpec.stackThick);
 
-      // Fit >= 5.55 world units horizontally so open book (2.77u), blotter (4.45u), lamp & table edges all show cleanly on phones!
-      const overheadHeight = Math.max(6.20, 2.78 / tanHalfHFov);
-      const camBlend = smootherstep01(THREE.MathUtils.clamp(t / 0.95, 0, 1));
+      // Middle-ground overhead height at 45° FOV: 5.65 desktop / 8.45 portrait phone (adjustable live via choiceScale!)
+      const overheadHeight = THREE.MathUtils.lerp(5.65, 8.45, portraitT) * choiceScale;
+      const camBlend = smootherstep01(THREE.MathUtils.clamp(t / 0.92, 0, 1));
 
-      camGoalPos.set(0, tableTopY + overheadHeight, TABLE_CENTER_Z - 0.32);
+      camGoalPos.set(0, tableTopY + overheadHeight, TABLE_CENTER_Z - 0.26);
       camGoalLook.set(0, tableTopY + 0.10, TABLE_CENTER_Z + 0.02);
 
       camera.position.lerpVectors(stageStartCamPosRef.current, camGoalPos, camBlend);
@@ -1318,7 +1331,7 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
     }
 
     // -----------------------------------------------------------------
-    // STAGE 3 & 4: WIDE LOW-ANGLE STUDY TABLE VIEW (Full Table, Lamp & Centered Open Book!)
+    // STAGE 3 & 4: MIDDLE-GROUND LOW-ANGLE STUDY TABLE VIEW (Centered Open Book + Table!)
     // -----------------------------------------------------------------
     if (stage === 'reading-active' || stage === 'confirm-stop') {
       openSpreadProgressRef.current = THREE.MathUtils.damp(
@@ -1331,15 +1344,14 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       if (tableOpenBookGroupRef.current) tableOpenBookGroupRef.current.visible = true;
       applyZeroClippingBookOpenPose(openSpreadProgressRef.current, bookSpec.stackThick);
 
-      // Fit >= 7.25 world units horizontally so the 7.8u study table, drawers, full brass lamp & centered open book
-      // frame comfortably with clean vertical room above (for circular timer) and below (for mobile controls)!
-      const lowDistZ = Math.max(7.45, 3.62 / tanHalfHFov);
-      const lowHeightY = lowDistZ * 0.268;
-      const lowLookY = tableTopY + THREE.MathUtils.lerp(0.76, 0.46, portraitT);
-      const camBlend = smootherstep01(THREE.MathUtils.clamp(t / 0.92, 0, 1));
+      // Middle-ground low-angle distance at 45° FOV: 6.20 desktop / 9.20 portrait phone (adjustable live via readingScale!)
+      const lowDistZ = THREE.MathUtils.lerp(6.20, 9.20, portraitT) * readingScale;
+      const lowHeightY = THREE.MathUtils.lerp(1.80, 2.42, portraitT) * readingScale;
+      const lowLookY = tableTopY + THREE.MathUtils.lerp(0.70, 0.54, portraitT);
+      const camBlend = smootherstep01(THREE.MathUtils.clamp(t / 0.90, 0, 1));
 
       camGoalPos.set(0, tableTopY + lowHeightY, TABLE_CENTER_Z - lowDistZ);
-      camGoalLook.set(0, lowLookY, TABLE_CENTER_Z + 0.08);
+      camGoalLook.set(0, lowLookY, TABLE_CENTER_Z + 0.10);
 
       camera.position.lerpVectors(stageStartCamPosRef.current, camGoalPos, camBlend);
       curLookTargetRef.current.lerpVectors(stageStartLookRef.current, camGoalLook, camBlend);
@@ -1353,13 +1365,13 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
     }
 
     // -----------------------------------------------------------------
-    // STAGE 5: ZERO-CLIPPING BOOK CLOSE + WIDE TRACKED RETURN FLIGHT TO SHELF
+    // STAGE 5: ZERO-CLIPPING BOOK CLOSE + BALANCED RETURN FLIGHT TO SHELF (z = 14.2)
     // -----------------------------------------------------------------
     if (stage === 'flying-to-shelf') {
       const closeDur = 0.62;
       const returnFlightDur = 3.35;
-      const closeBackZ = Math.max(8.6, 3.75 / tanHalfHFov);
-      const closeHeightY = THREE.MathUtils.lerp(3.6, 5.8, portraitT);
+      const closeBackZ = THREE.MathUtils.lerp(7.2, 8.6, portraitT) * flightScale;
+      const closeHeightY = THREE.MathUtils.lerp(3.2, 4.1, portraitT) * THREE.MathUtils.lerp(1, flightScale, 0.7);
 
       if (t < closeDur) {
         const closeU = THREE.MathUtils.clamp(t / closeDur, 0, 1);
@@ -1395,13 +1407,13 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
 
       p0Vec.set(-bookSpec.coverW * 0.5, tableBookRestY, TABLE_CENTER_Z);
       p1Vec.set(
-        2.45,
-        tableTopY + 2.35,
+        2.10,
+        tableTopY + 2.15,
         THREE.MathUtils.lerp(TABLE_CENTER_Z, session.shelfPos[2], 0.26)
       );
       p2Vec.set(
-        THREE.MathUtils.lerp(2.5, session.shelfPos[0], 0.55),
-        Math.max(session.shelfPos[1] + 0.55, tableTopY + 2.45),
+        THREE.MathUtils.lerp(2.2, session.shelfPos[0], 0.55),
+        Math.max(session.shelfPos[1] + 0.45, tableTopY + 2.30),
         THREE.MathUtils.lerp(TABLE_CENTER_Z, session.shelfPos[2], 0.72)
       );
       p3Vec.set(...session.shelfPos);
@@ -1419,14 +1431,14 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
         flyingBookWrapRef.current.scale.setScalar(THREE.MathUtils.lerp(0.88, 1.0, e));
       }
 
-      shelfNeutralCamScratch.set(0, shelfCam.camY, shelfCam.camZ);
+      shelfNeutralCamScratch.copy(VEC_SHELF_NEUTRAL_CAM);
       const turnSin = Math.sin(e * Math.PI);
-      const orbitSideX = Math.max(9.6, 3.95 / tanHalfHFov);
+      const orbitSideX = THREE.MathUtils.lerp(7.6, 8.9, portraitT) * flightScale;
 
       const camX = THREE.MathUtils.lerp(closeEndCamPosRef.current.x, 0, e) + turnSin * orbitSideX;
       const camY =
         THREE.MathUtils.lerp(closeEndCamPosRef.current.y, shelfNeutralCamScratch.y, e) +
-        turnSin * THREE.MathUtils.lerp(0.85, 1.65, portraitT);
+        turnSin * THREE.MathUtils.lerp(0.55, 0.85, portraitT);
       const camZ = THREE.MathUtils.lerp(closeEndCamPosRef.current.z, shelfNeutralCamScratch.z, e);
       camera.position.set(camX, camY, camZ);
 

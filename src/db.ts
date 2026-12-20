@@ -72,6 +72,7 @@ export interface SavedBook {
   bindingFinish?: BindingFinish;
   foilStyle?: FoilStyle;
   readingStatus?: ReadingStatus;
+  isFavorite?: boolean;
   shelfRow?: number;
   shelfIndex?: number;
   dateAdded: number;

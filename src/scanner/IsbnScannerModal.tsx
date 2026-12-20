@@ -15,7 +15,7 @@ import {
   searchBooksByQuery,
   type ResolvedBookData
 } from '../books/bookUtils';
-import type { BindingFinish, ReadingStatus } from '../db';
+import type { BindingFinish, ReadingStatus, SavedBook } from '../db';
 import { SpineScannerModal } from './SpineScannerModal';
 
 function hasValidBarcodeChecksum(code: string): boolean {
@@ -148,39 +148,85 @@ export interface AddBookSavePayload {
   spineDominantColor?: string;
 }
 
-export function AddBookModal({
-  isOpen,
-  isLight,
-  isMobile,
-  uiPillBorder,
-  onClose,
-  onSaveBook
-}: {
+export interface EditBookSavePayload {
+  bookId: number;
+  title: string;
+  author: string;
+  isbn: string;
+  pageCount: number;
+  format: string;
+  readingStatus: ReadingStatus;
+  rating: number;
+  personalNotes: string;
+  review: string;
+  spineUrl?: string;
+  spineDominantColor?: string;
+}
+
+interface AddBookModalProps {
   isOpen: boolean;
   isLight: boolean;
   isMobile: boolean;
   uiPillBorder: string;
+  bookToEdit?: SavedBook | null;
   onClose: () => void;
   onSaveBook: (payload: AddBookSavePayload) => Promise<void>;
-}) {
+  onUpdateBook?: (payload: EditBookSavePayload) => Promise<void>;
+}
+
+export function AddBookModal(props: AddBookModalProps) {
+  if (!props.isOpen) return null;
+  const modalKey =
+    props.bookToEdit?.id !== undefined ? `edit-book-${props.bookToEdit.id}` : 'add-new-book';
+  return <AddBookModalInner key={modalKey} {...props} />;
+}
+
+function AddBookModalInner({
+  isLight,
+  isMobile,
+  uiPillBorder,
+  bookToEdit = null,
+  onClose,
+  onSaveBook,
+  onUpdateBook
+}: AddBookModalProps) {
+  const isEditMode = Boolean(bookToEdit && bookToEdit.id !== undefined);
+
   const [isDecodingPhoto, setIsDecodingPhoto] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
-  const [queryInput, setQueryInput] = useState('');
+  const [queryInput, setQueryInput] = useState(() => bookToEdit?.isbn || '');
   const [searchResults, setSearchResults] = useState<ResolvedBookData[]>([]);
   const [isLookingUp, setIsLookingUp] = useState(false);
   const [resolvedBook, setResolvedBook] = useState<ResolvedBookData | null>(null);
 
-  const [fallbackPages, setFallbackPages] = useState<string>('');
-  const [fallbackFormat, setFallbackFormat] = useState<string>('Paperback');
-  const [rating, setRating] = useState(5);
-  const [scannedSpineUrl, setScannedSpineUrl] = useState<string | undefined>(undefined);
+  const [fallbackPages, setFallbackPages] = useState<string>(() =>
+    bookToEdit?.pageCount ? String(bookToEdit.pageCount) : ''
+  );
+  const [fallbackFormat, setFallbackFormat] = useState<string>(
+    () => bookToEdit?.format || 'Paperback'
+  );
+  const [readingStatus, setReadingStatus] = useState<'reading' | 'finished' | 'unread'>(() => {
+    const raw = bookToEdit?.readingStatus;
+    if (raw === 'finished' || raw === 'unread' || raw === 'reading') return raw;
+    return 'reading';
+  });
+  const [rating, setRating] = useState<number>(() => bookToEdit?.rating ?? 5);
+  const [userReview, setUserReview] = useState<string>(() => bookToEdit?.personalNotes || '');
+  const [bookDescription, setBookDescription] = useState<string>(() => {
+    const raw = bookToEdit?.review || '';
+    return raw === 'No publisher synopsis recorded.' ? '' : raw;
+  });
+  const [scannedSpineUrl, setScannedSpineUrl] = useState<string | undefined>(
+    () => bookToEdit?.spineUrl
+  );
   const [scannedSpineColor, setScannedSpineColor] = useState<string | undefined>(undefined);
   const [isSpineModalOpen, setIsSpineModalOpen] = useState(false);
 
   const [showManualCreate, setShowManualCreate] = useState(false);
-  const [customTitle, setCustomTitle] = useState('');
-  const [customAuthor, setCustomAuthor] = useState('');
+  const [customTitle, setCustomTitle] = useState<string>(() => bookToEdit?.title || '');
+  const [customAuthor, setCustomAuthor] = useState<string>(() => bookToEdit?.author || '');
+  const [customIsbn, setCustomIsbn] = useState<string>(() => bookToEdit?.isbn || '');
 
   const photoInputRef = useRef<HTMLInputElement>(null!);
 
@@ -198,6 +244,9 @@ export function AddBookModal({
       const found = await lookupBookByIsbn(clean);
       if (found) {
         setResolvedBook(found);
+        setCustomTitle(found.title);
+        setCustomAuthor(found.author);
+        setCustomIsbn(found.isbn);
         setFallbackPages(found.pageCount ? String(found.pageCount) : '320');
         setFallbackFormat(found.format || 'Paperback');
       } else {
@@ -348,14 +397,43 @@ export function AddBookModal({
   };
 
   const handleConfirm = async () => {
-    const cleanDigits = queryInput.replace(/[^0-9X]/gi, '').trim();
+    if (isEditMode && bookToEdit?.id !== undefined && onUpdateBook) {
+      const cleanTitle = customTitle.trim();
+      if (!cleanTitle) return;
+      await onUpdateBook({
+        bookId: bookToEdit.id,
+        title: cleanTitle,
+        author: customAuthor.trim() || 'Unknown Author',
+        isbn: customIsbn.trim(),
+        pageCount: Math.max(1, parseInt(fallbackPages, 10) || bookToEdit.pageCount || 300),
+        format: fallbackFormat || bookToEdit.format || 'Paperback',
+        readingStatus,
+        rating,
+        personalNotes: userReview.trim(),
+        review: bookDescription.trim(),
+        spineUrl: scannedSpineUrl,
+        spineDominantColor: scannedSpineColor
+      });
+      return;
+    }
+
+    const cleanDigits = (customIsbn || queryInput).replace(/[^0-9X]/gi, '').trim();
     let targetBook = resolvedBook;
-    if (!targetBook && showManualCreate && customTitle.trim()) {
+    if (targetBook) {
+      targetBook = {
+        ...targetBook,
+        title: customTitle.trim() || targetBook.title,
+        author: customAuthor.trim() || targetBook.author,
+        isbn: cleanDigits || targetBook.isbn
+      };
+    } else if (showManualCreate && customTitle.trim()) {
       targetBook = {
         title: customTitle.trim(),
         author: customAuthor.trim() || 'Unknown Author',
         isbn: cleanDigits,
-        coverUrl: cleanDigits ? `https://covers.openlibrary.org/b/isbn/${cleanDigits}-M.jpg?default=false` : '',
+        coverUrl: cleanDigits
+          ? `https://covers.openlibrary.org/b/isbn/${cleanDigits}-M.jpg?default=false`
+          : '',
         blurb: '',
         pageCount: parseInt(fallbackPages, 10) || 300,
         format: fallbackFormat
@@ -373,32 +451,18 @@ export function AddBookModal({
       pageCount: finalPageCount,
       format: fallbackFormat || targetBook.format || 'Paperback',
       bindingFinish: 'auto',
-      readingStatus: 'reading',
+      readingStatus,
       rating,
-      personalNotes: '',
+      personalNotes: userReview.trim(),
       spineUrl: scannedSpineUrl,
       spineDominantColor: scannedSpineColor
     });
-
-    setQueryInput('');
-    setSearchResults([]);
-    setResolvedBook(null);
-    setFallbackPages('');
-    setFallbackFormat('Paperback');
-    setRating(5);
-    setScannedSpineUrl(undefined);
-    setScannedSpineColor(undefined);
-    setShowManualCreate(false);
-    setCustomTitle('');
-    setCustomAuthor('');
-    setStatusMsg(null);
   };
 
-  if (!isOpen) return null;
-
-  const canSave =
-    (resolvedBook !== null && (Boolean(resolvedBook.pageCount) || Boolean(fallbackPages))) ||
-    (showManualCreate && customTitle.trim().length > 0);
+  const canSave = isEditMode
+    ? customTitle.trim().length > 0
+    : (resolvedBook !== null && (Boolean(resolvedBook.pageCount) || Boolean(fallbackPages))) ||
+      (showManualCreate && customTitle.trim().length > 0);
 
   return (
     <div
@@ -436,7 +500,9 @@ export function AddBookModal({
       >
         {/* Header */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <span style={{ fontSize: 17, fontWeight: 700, color: '#f5f0e8' }}>Add Book</span>
+          <span style={{ fontSize: 17, fontWeight: 700, color: '#f5f0e8' }}>
+            {isEditMode ? 'Edit Book' : 'Add Book'}
+          </span>
           <button
             onClick={() => {
               audioManager.playButtonHum();
@@ -457,88 +523,92 @@ export function AddBookModal({
           </button>
         </div>
 
-        <input
-          ref={photoInputRef}
-          type="file"
-          accept="image/*"
-          capture="environment"
-          onChange={handleBarcodePhotoUpload}
-          style={{ display: 'none' }}
-        />
+        {!isEditMode && (
+          <>
+            <input
+              ref={photoInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={handleBarcodePhotoUpload}
+              style={{ display: 'none' }}
+            />
 
-        {/* Single Photo Barcode Button */}
-        <button
-          type="button"
-          disabled={isDecodingPhoto}
-          onClick={() => {
-            audioManager.playButtonHum();
-            photoInputRef.current?.click();
-          }}
-          style={{
-            width: '100%',
-            padding: '12px 14px',
-            background: 'rgba(132, 169, 140, 0.20)',
-            color: '#d9ebe0',
-            border: '1px solid rgba(132, 169, 140, 0.42)',
-            borderRadius: 14,
-            cursor: 'pointer',
-            fontWeight: 600,
-            fontSize: 13.5,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 8
-          }}
-        >
-          <span style={{ fontSize: 16 }}>📷</span>
-          <span>{isDecodingPhoto ? 'Reading Barcode…' : 'Photo of ISBN Barcode'}</span>
-        </button>
+            {/* Single Photo Barcode Button */}
+            <button
+              type="button"
+              disabled={isDecodingPhoto}
+              onClick={() => {
+                audioManager.playButtonHum();
+                photoInputRef.current?.click();
+              }}
+              style={{
+                width: '100%',
+                padding: '12px 14px',
+                background: 'rgba(132, 169, 140, 0.20)',
+                color: '#d9ebe0',
+                border: '1px solid rgba(132, 169, 140, 0.42)',
+                borderRadius: 14,
+                cursor: 'pointer',
+                fontWeight: 600,
+                fontSize: 13.5,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 8
+              }}
+            >
+              <span style={{ fontSize: 16 }}>📷</span>
+              <span>{isDecodingPhoto ? 'Reading Barcode…' : 'Photo of ISBN Barcode'}</span>
+            </button>
 
-        {/* Smart Unified ISBN / Title Search Input */}
-        <div style={{ display: 'flex', gap: 8 }}>
-          <input
-            type="text"
-            placeholder="ISBN or Book Title…"
-            value={queryInput}
-            onChange={(e) => {
-              setQueryInput(e.target.value);
-              setResolvedBook(null);
-              setStatusMsg(null);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && queryInput.trim()) {
-                handleSmartLookup();
-              }
-            }}
-            style={{
-              flex: 1,
-              padding: '10px 12px',
-              background: 'rgba(255, 248, 240, 0.06)',
-              border: '1px solid rgba(255, 248, 240, 0.16)',
-              borderRadius: 12,
-              color: '#f5f0e8',
-              fontSize: '15px',
-              outline: 'none'
-            }}
-          />
-          <button
-            type="button"
-            disabled={isLookingUp || !queryInput.trim()}
-            onClick={handleSmartLookup}
-            title="Search"
-            style={{
-              width: 44,
-              background: 'rgba(255, 248, 240, 0.14)',
-              color: '#f5f0e8',
-              border: '1px solid rgba(255, 248, 240, 0.22)',
-              borderRadius: 12,
-              cursor: isLookingUp || !queryInput.trim() ? 'not-allowed' : 'pointer',
-              fontSize: 16
-            }}
-          >
-            {isLookingUp ? '…' : '🔍'}
-          </button>
-        </div>
+            {/* Smart Unified ISBN / Title Search Input */}
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                type="text"
+                placeholder="ISBN or Book Title…"
+                value={queryInput}
+                onChange={(e) => {
+                  setQueryInput(e.target.value);
+                  setResolvedBook(null);
+                  setStatusMsg(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && queryInput.trim()) {
+                    handleSmartLookup();
+                  }
+                }}
+                style={{
+                  flex: 1,
+                  padding: '10px 12px',
+                  background: 'rgba(255, 248, 240, 0.06)',
+                  border: '1px solid rgba(255, 248, 240, 0.16)',
+                  borderRadius: 12,
+                  color: '#f5f0e8',
+                  fontSize: '15px',
+                  outline: 'none'
+                }}
+              />
+              <button
+                type="button"
+                disabled={isLookingUp || !queryInput.trim()}
+                onClick={handleSmartLookup}
+                title="Search"
+                style={{
+                  width: 44,
+                  background: 'rgba(255, 248, 240, 0.14)',
+                  color: '#f5f0e8',
+                  border: '1px solid rgba(255, 248, 240, 0.22)',
+                  borderRadius: 12,
+                  cursor: isLookingUp || !queryInput.trim() ? 'not-allowed' : 'pointer',
+                  fontSize: 16
+                }}
+              >
+                {isLookingUp ? '…' : '🔍'}
+              </button>
+            </div>
+          </>
+        )}
 
         {statusMsg && (
           <div
@@ -573,6 +643,9 @@ export function AddBookModal({
                 onClick={() => {
                   audioManager.playButtonHum();
                   setResolvedBook(item);
+                  setCustomTitle(item.title);
+                  setCustomAuthor(item.author);
+                  setCustomIsbn(item.isbn);
                   setFallbackPages(item.pageCount ? String(item.pageCount) : '320');
                   setFallbackFormat(item.format || 'Paperback');
                 }}
@@ -618,44 +691,8 @@ export function AddBookModal({
           </div>
         )}
 
-        {/* Manual Fallback */}
-        {showManualCreate && !resolvedBook && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <input
-              type="text"
-              placeholder="Title *"
-              value={customTitle}
-              onChange={(e) => setCustomTitle(e.target.value)}
-              style={{
-                padding: '8px 10px',
-                background: 'rgba(255, 248, 240, 0.06)',
-                border: '1px solid rgba(255, 248, 240, 0.16)',
-                borderRadius: 10,
-                color: '#f5f0e8',
-                fontSize: 14,
-                outline: 'none'
-              }}
-            />
-            <input
-              type="text"
-              placeholder="Author"
-              value={customAuthor}
-              onChange={(e) => setCustomAuthor(e.target.value)}
-              style={{
-                padding: '8px 10px',
-                background: 'rgba(255, 248, 240, 0.06)',
-                border: '1px solid rgba(255, 248, 240, 0.16)',
-                borderRadius: 10,
-                color: '#f5f0e8',
-                fontSize: 14,
-                outline: 'none'
-              }}
-            />
-          </div>
-        )}
-
-        {/* Clean Resolved Book Card */}
-        {(resolvedBook || showManualCreate) && (
+        {/* Editable Book Details Card (Used for both Add Book & Edit Book!) */}
+        {(isEditMode || resolvedBook || showManualCreate) && (
           <div
             style={{
               background: 'rgba(0, 0, 0, 0.24)',
@@ -667,42 +704,74 @@ export function AddBookModal({
               gap: 10
             }}
           >
-            {resolvedBook && (
-              <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+            {/* Cover Preview + Editable Title & Author */}
+            <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+              {(isEditMode ? bookToEdit?.coverDataUrl || bookToEdit?.coverUrl : resolvedBook?.coverUrl) ? (
                 <img
-                  src={resolvedBook.coverUrl}
+                  src={
+                    (isEditMode
+                      ? bookToEdit?.coverDataUrl || bookToEdit?.coverUrl
+                      : resolvedBook?.coverUrl) || ''
+                  }
                   alt="Cover"
-                  style={{ width: 40, height: 58, objectFit: 'cover', borderRadius: 5, background: '#2a2420' }}
+                  style={{
+                    width: 46,
+                    height: 68,
+                    objectFit: 'cover',
+                    borderRadius: 6,
+                    background: '#2a2420',
+                    flexShrink: 0
+                  }}
                 />
-                <div style={{ overflow: 'hidden', flex: 1 }}>
-                  <div
-                    style={{
-                      fontSize: 13.5,
-                      fontWeight: 700,
-                      color: '#f5f0e8',
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis'
-                    }}
-                  >
-                    {resolvedBook.title}
-                  </div>
-                  <div
-                    style={{
-                      fontSize: 11.5,
-                      color: '#a89f94',
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis'
-                    }}
-                  >
-                    {resolvedBook.author}
-                  </div>
-                </div>
-              </div>
-            )}
+              ) : null}
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1, minWidth: 0 }}>
+                <input
+                  type="text"
+                  placeholder="Book Title *"
+                  value={customTitle}
+                  onChange={(e) => setCustomTitle(e.target.value)}
+                  style={{
+                    width: '100%',
+                    boxSizing: 'border-box',
+                    padding: '7px 10px',
+                    background: 'rgba(255, 248, 240, 0.07)',
+                    border: '1px solid rgba(255, 248, 240, 0.16)',
+                    borderRadius: 9,
+                    color: '#f5f0e8',
+                    fontSize: 13.5,
+                    fontWeight: 600,
+                    outline: 'none'
+                  }}
+                />
+                <input
+                  type="text"
+                  placeholder="Author"
+                  value={customAuthor}
+                  onChange={(e) => setCustomAuthor(e.target.value)}
+                  style={{
+                    width: '100%',
+                    boxSizing: 'border-box',
+                    padding: '7px 10px',
+                    background: 'rgba(255, 248, 240, 0.07)',
+                    border: '1px solid rgba(255, 248, 240, 0.16)',
+                    borderRadius: 9,
+                    color: '#e5ddd3',
+                    fontSize: 12.5,
+                    outline: 'none'
+                  }}
+                />
+              </div>
+            </div>
+
+            {/* Pages, Format & ISBN */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: isEditMode ? '1fr 1.1fr 1.2fr' : '1fr 1fr',
+                gap: 8
+              }}
+            >
               <input
                 type="number"
                 placeholder="Pages"
@@ -710,12 +779,13 @@ export function AddBookModal({
                 onChange={(e) => setFallbackPages(e.target.value)}
                 style={{
                   width: '100%',
+                  boxSizing: 'border-box',
                   padding: '7px 10px',
                   background: 'rgba(255, 248, 240, 0.07)',
                   border: '1px solid rgba(255, 248, 240, 0.16)',
                   borderRadius: 9,
                   color: '#f5f0e8',
-                  fontSize: 14,
+                  fontSize: 13.5,
                   outline: 'none'
                 }}
               />
@@ -724,22 +794,96 @@ export function AddBookModal({
                 onChange={(e) => setFallbackFormat(e.target.value)}
                 style={{
                   width: '100%',
+                  boxSizing: 'border-box',
                   padding: '7px 8px',
                   background: '#221e1b',
                   border: '1px solid rgba(255, 248, 240, 0.16)',
                   borderRadius: 9,
                   color: '#f5f0e8',
-                  fontSize: 14,
+                  fontSize: 13.5,
                   outline: 'none'
                 }}
               >
                 <option value="Paperback">Paperback</option>
                 <option value="Hardcover">Hardcover</option>
               </select>
+              {isEditMode && (
+                <input
+                  type="text"
+                  placeholder="ISBN"
+                  value={customIsbn}
+                  onChange={(e) => setCustomIsbn(e.target.value)}
+                  style={{
+                    width: '100%',
+                    boxSizing: 'border-box',
+                    padding: '7px 9px',
+                    background: 'rgba(255, 248, 240, 0.07)',
+                    border: '1px solid rgba(255, 248, 240, 0.16)',
+                    borderRadius: 9,
+                    color: '#f5f0e8',
+                    fontSize: 12.5,
+                    outline: 'none'
+                  }}
+                />
+              )}
             </div>
 
+            {/* Reading Status Selector (Reading / Finished / To Read) */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              <span style={{ fontSize: 11.5, color: '#a89f94', fontWeight: 600 }}>
+                Reading Status
+              </span>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(3, 1fr)',
+                  gap: 6,
+                  padding: 3,
+                  borderRadius: 11,
+                  background: 'rgba(255, 248, 240, 0.05)',
+                  border: '1px solid rgba(255, 248, 240, 0.10)'
+                }}
+              >
+                {(
+                  [
+                    { id: 'reading', label: 'Reading' },
+                    { id: 'finished', label: 'Finished' },
+                    { id: 'unread', label: 'To Read' }
+                  ] as const
+                ).map((opt) => {
+                  const active = readingStatus === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        audioManager.playButtonHum();
+                        setReadingStatus(opt.id);
+                      }}
+                      style={{
+                        padding: '6px 8px',
+                        borderRadius: 8,
+                        border: active
+                          ? '1px solid rgba(255, 248, 240, 0.45)'
+                          : '1px solid transparent',
+                        background: active ? 'rgba(245, 240, 232, 0.18)' : 'transparent',
+                        color: active ? '#faf5ec' : '#a89f94',
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        transition: 'all 0.15s ease'
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Star Rating */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ fontSize: 12, color: '#a89f94' }}>Rating</span>
+              <span style={{ fontSize: 11.5, color: '#a89f94', fontWeight: 600 }}>Rating</span>
               <div style={{ display: 'flex', gap: 5, fontSize: 19, cursor: 'pointer' }}>
                 {[1, 2, 3, 4, 5].map((star) => (
                   <span
@@ -756,17 +900,88 @@ export function AddBookModal({
               </div>
             </div>
 
-            {/* Optional Real Book Spine Scan */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingTop: 4, borderTop: '1px solid rgba(255,248,240,0.08)' }}>
+            {/* User Book Review Section */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              <span style={{ fontSize: 11.5, color: '#a89f94', fontWeight: 600 }}>Review</span>
+              <textarea
+                rows={3}
+                placeholder="Write your review or thoughts on this book…"
+                value={userReview}
+                onChange={(e) => setUserReview(e.target.value)}
+                style={{
+                  width: '100%',
+                  boxSizing: 'border-box',
+                  padding: '8px 10px',
+                  background: 'rgba(255, 248, 240, 0.06)',
+                  border: '1px solid rgba(255, 248, 240, 0.16)',
+                  borderRadius: 10,
+                  color: '#f5f0e8',
+                  fontSize: 13,
+                  lineHeight: 1.45,
+                  fontFamily: 'inherit',
+                  resize: 'vertical',
+                  outline: 'none'
+                }}
+              />
+            </div>
+
+            {/* Editable Synopsis / Description when editing an existing book */}
+            {isEditMode && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                <span style={{ fontSize: 11.5, color: '#a89f94', fontWeight: 600 }}>
+                  Description
+                </span>
+                <textarea
+                  rows={2}
+                  placeholder="Book synopsis or description…"
+                  value={bookDescription}
+                  onChange={(e) => setBookDescription(e.target.value)}
+                  style={{
+                    width: '100%',
+                    boxSizing: 'border-box',
+                    padding: '8px 10px',
+                    background: 'rgba(255, 248, 240, 0.05)',
+                    border: '1px solid rgba(255, 248, 240, 0.13)',
+                    borderRadius: 10,
+                    color: '#d9d0c5',
+                    fontSize: 12.5,
+                    lineHeight: 1.45,
+                    fontFamily: 'inherit',
+                    resize: 'vertical',
+                    outline: 'none'
+                  }}
+                />
+              </div>
+            )}
+
+            {/* Real Book Spine Scan / Rescan / Reset */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                paddingTop: 4,
+                borderTop: '1px solid rgba(255,248,240,0.08)'
+              }}
+            >
               {scannedSpineUrl ? (
                 <>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <img
                       src={scannedSpineUrl}
                       alt="Scanned spine"
-                      style={{ width: 16, height: 42, objectFit: 'cover', borderRadius: 3, border: '1px solid rgba(255,255,255,0.25)' }}
+                      style={{
+                        width: 16,
+                        height: 42,
+                        objectFit: 'cover',
+                        borderRadius: 3,
+                        border: '1px solid rgba(255,255,255,0.25)'
+                      }}
                     />
-                    <span style={{ fontSize: 12, color: '#b7d5be', fontWeight: 600 }}>Custom spine scanned</span>
+                    <span style={{ fontSize: 12, color: '#b7d5be', fontWeight: 600 }}>
+                      Custom spine set
+                    </span>
                   </div>
                   <div style={{ display: 'flex', gap: 6 }}>
                     <button
@@ -786,6 +1001,7 @@ export function AddBookModal({
                     </button>
                     <button
                       type="button"
+                      title="Reset to Default Spine"
                       onClick={() => {
                         setScannedSpineUrl(undefined);
                         setScannedSpineColor(undefined);
@@ -800,7 +1016,7 @@ export function AddBookModal({
                         cursor: 'pointer'
                       }}
                     >
-                      ✕
+                      Reset
                     </button>
                   </div>
                 </>
@@ -828,7 +1044,7 @@ export function AddBookModal({
                   }}
                 >
                   <span>📷</span>
-                  <span>Scan Book Spine (optional)</span>
+                  <span>{isEditMode ? 'Scan Book Spine' : 'Scan Book Spine (optional)'}</span>
                 </button>
               )}
             </div>
@@ -851,7 +1067,7 @@ export function AddBookModal({
             fontSize: 13.5
           }}
         >
-          ✓ Place on Shelf
+          {isEditMode ? '✓ Save Changes' : '✓ Place on Shelf'}
         </button>
       </div>
 
