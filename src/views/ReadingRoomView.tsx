@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import type { BookPageEntry, BookReadingSession, ReadingStatus, SavedBook } from '../db';
 import {
@@ -95,6 +95,7 @@ export function ReadingRoomView({
   const [selectedSpectrumId, setSelectedSpectrumId] = useState<number | null>(null);
   const [failedCoverIds, setFailedCoverIds] = useState<Record<number, boolean>>({});
   const [isAddTimeOpen, setIsAddTimeOpen] = useState(false);
+  const [isSpectrumInfoExpanded, setIsSpectrumInfoExpanded] = useState(false);
   const [manualMinutes, setManualMinutes] = useState<number>(25);
   const [manualDateKey, setManualDateKey] = useState<string>(() => daysAgoDateKey(0));
   const [expandedEntry, setExpandedEntry] = useState<{
@@ -292,8 +293,8 @@ export function ReadingRoomView({
         background: pageBg,
         overflowY: 'auto',
         overflowX: 'hidden',
-        paddingTop: isMobile ? 'calc(env(safe-area-inset-top, 0px) + 68px)' : 82,
-        paddingBottom: isMobile ? 'calc(env(safe-area-inset-bottom, 16px) + 84px)' : 56,
+        paddingTop: isMobile ? 'calc(env(safe-area-inset-top, 0px) + 70px)' : 82,
+        paddingBottom: isMobile ? 'calc(env(safe-area-inset-bottom, 16px) + 88px)' : 56,
         paddingLeft: isMobile ? 14 : 36,
         paddingRight: isMobile ? 14 : 36,
         zIndex: 25,
@@ -301,6 +302,22 @@ export function ReadingRoomView({
         touchAction: 'pan-y'
       }}
     >
+      {/* Top Scroll Fade Backdrop so scrolled spines/cards never clash behind the floating top navigation pills */}
+      <div
+        style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          right: 0,
+          height: isMobile ? 'calc(env(safe-area-inset-top, 0px) + 64px)' : 76,
+          background: isLight
+            ? 'linear-gradient(180deg, rgba(235, 226, 211, 0.96) 58%, rgba(235, 226, 211, 0) 100%)'
+            : 'linear-gradient(180deg, rgba(18, 15, 13, 0.96) 58%, rgba(18, 15, 13, 0) 100%)',
+          pointerEvents: 'none',
+          zIndex: 35
+        }}
+      />
+
       <div style={{ maxWidth: 1180, margin: '0 auto' }}>
         {/* Clean Single-Row Minimal Header + Inline Summary */}
         <div
@@ -832,14 +849,21 @@ export function ReadingRoomView({
                   display: 'flex',
                   alignItems: 'flex-end',
                   gap: 4,
-                  minHeight: 265,
+                  minHeight: isMobile ? 228 : 265,
                   paddingBottom: 2
                 }}
               >
                 {spectrumBooks.map((book) => {
                   const dim = getBookDimensions(book);
-                  const wPx = Math.max(26, Math.min(68, Math.round(dim.thickness * 102)));
-                  const hPx = Math.max(165, Math.min(258, Math.round(dim.height * 98)));
+                  const mobileSpineScale = isMobile ? 0.86 : 1;
+                  const wPx = Math.max(
+                    24,
+                    Math.min(66, Math.round(dim.thickness * 102 * mobileSpineScale))
+                  );
+                  const hPx = Math.max(
+                    144,
+                    Math.min(258, Math.round(dim.height * 98 * mobileSpineScale))
+                  );
                   const bg = book.extractedColor || book.color || '#3d3028';
                   const foil = getFoilColors(bg, book.foilStyle || 'auto');
                   const isChosen = activeSpectrumBook?.id === book.id;
@@ -854,6 +878,7 @@ export function ReadingRoomView({
                         audioManager.playSpineTick();
                         setSelectedSpectrumId(book.id ?? null);
                         setIsAddTimeOpen(false);
+                        setIsSpectrumInfoExpanded(false);
                       }}
                       title={`${book.title} — ${book.author}${hasReadTime ? ` · ${formatDurationHuman(bStats?.totalSeconds || 0)} read` : ''}`}
                       style={{
@@ -952,51 +977,91 @@ export function ReadingRoomView({
                   sessions: []
                 };
 
+              const activeDim = getBookDimensions(activeSpectrumBook);
+              const savedEntriesCount =
+                activeSpectrumBook.id !== undefined
+                  ? entriesByBook.get(activeSpectrumBook.id)?.length || 0
+                  : 0;
+              const statusKey = activeSpectrumBook.readingStatus || 'unread';
+              const statusLabel =
+                statusKey === 'reading'
+                  ? 'Currently Reading'
+                  : statusKey === 'finished'
+                  ? 'Finished'
+                  : statusKey === 'favorite'
+                  ? 'Favorite'
+                  : 'To Read';
+              const hasRealSynopsis =
+                Boolean(activeSpectrumBook.review) &&
+                activeSpectrumBook.review.trim() !== 'No publisher synopsis recorded.';
+
+              const pillBadgeStyle: CSSProperties = {
+                fontSize: 11,
+                fontWeight: 600,
+                padding: '3px 9px',
+                borderRadius: 999,
+                background: isLight ? 'rgba(42, 34, 25, 0.065)' : 'rgba(255, 248, 240, 0.065)',
+                border: cardBorder,
+                color: secondaryText,
+                whiteSpace: 'nowrap'
+              };
+
               return (
                 <div
                   style={{
                     background: cardBg,
                     border: cardBorder,
                     borderRadius: 22,
-                    padding: isMobile ? 15 : 22,
+                    padding: isMobile ? 16 : 22,
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: 18,
+                    gap: 16,
                     boxShadow: isLight
                       ? '0 10px 28px rgba(70, 52, 30, 0.07)'
                       : '0 16px 36px rgba(0, 0, 0, 0.45)'
                   }}
                 >
-                  {/* Header Row: Selected Book Cover & Info + Timer / Add Time / Reader / 3D Shelf */}
+                  {/* Header Block: Stacks cleanly vertically on phones so buttons NEVER overlap cover or crush title! */}
                   <div
                     style={{
                       display: 'flex',
-                      flexWrap: 'wrap',
+                      flexDirection: isMobile ? 'column' : 'row',
+                      flexWrap: isMobile ? 'nowrap' : 'wrap',
                       justifyContent: 'space-between',
-                      alignItems: 'center',
+                      alignItems: isMobile ? 'stretch' : 'flex-start',
                       gap: 14
                     }}
                   >
-                    <div style={{ display: 'flex', gap: 14, alignItems: 'center', minWidth: 0, flex: 1 }}>
+                    {/* Book Cover + Full Title, Author, Rating & Metadata Pills */}
+                    <div
+                      style={{
+                        display: 'flex',
+                        gap: 14,
+                        alignItems: 'flex-start',
+                        minWidth: isMobile ? 0 : 260,
+                        flex: isMobile ? 'none' : '1 1 280px'
+                      }}
+                    >
                       {getInstantCoverSrc(activeSpectrumBook) ? (
                         <img
                           src={getInstantCoverSrc(activeSpectrumBook)}
-                          alt=""
+                          alt={activeSpectrumBook.title}
                           decoding="async"
                           style={{
-                            width: 54,
-                            height: 80,
+                            width: isMobile ? 64 : 70,
+                            height: isMobile ? 96 : 104,
                             objectFit: 'cover',
-                            borderRadius: 7,
-                            flexShrink: 0
+                            borderRadius: 8,
+                            flexShrink: 0,
+                            boxShadow: '0 6px 16px rgba(0, 0, 0, 0.34)'
                           }}
                         />
                       ) : (
                         <div
                           style={{
-                            width: 52,
-                            height: 78,
-                            borderRadius: 7,
+                            width: isMobile ? 64 : 70,
+                            height: isMobile ? 96 : 104,
+                            borderRadius: 8,
                             background:
                               activeSpectrumBook.extractedColor ||
                               activeSpectrumBook.color ||
@@ -1005,49 +1070,134 @@ export function ReadingRoomView({
                             alignItems: 'center',
                             justifyContent: 'center',
                             color: '#f5f0e8',
-                            fontSize: 10,
+                            fontSize: 10.5,
                             fontWeight: 700,
                             textAlign: 'center',
                             padding: 6,
-                            flexShrink: 0
+                            flexShrink: 0,
+                            boxSizing: 'border-box',
+                            boxShadow: '0 6px 16px rgba(0, 0, 0, 0.34)'
                           }}
                         >
-                          {activeSpectrumBook.title.split(' ').slice(0, 2).join(' ')}
+                          {activeSpectrumBook.title.split(' ').slice(0, 3).join(' ')}
                         </div>
                       )}
 
-                      <div style={{ overflow: 'hidden' }}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
                         <div
                           style={{
-                            fontSize: isMobile ? 16 : 17.5,
+                            fontSize: isMobile ? 16.5 : 18.5,
                             fontWeight: 700,
                             color: primaryText,
-                            lineHeight: 1.25,
-                            whiteSpace: 'nowrap',
+                            lineHeight: 1.26,
+                            display: '-webkit-box',
+                            WebkitLineClamp: 2,
+                            WebkitBoxOrient: 'vertical',
                             overflow: 'hidden',
-                            textOverflow: 'ellipsis'
+                            wordBreak: 'break-word'
                           }}
                         >
                           {activeSpectrumBook.title}
                         </div>
-                        <div style={{ fontSize: 12.5, color: secondaryText, marginTop: 3 }}>
-                          {activeSpectrumBook.author} · {activeSpectrumBook.pageCount || 300} p ·{' '}
-                          <span style={{ color: isLight ? '#b07d2b' : '#d9a962' }}>
-                            {'★'.repeat(activeSpectrumBook.rating)}
+
+                        <div
+                          style={{
+                            fontSize: 13,
+                            color: secondaryText,
+                            marginTop: 4,
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            alignItems: 'center',
+                            gap: 6
+                          }}
+                        >
+                          <span style={{ fontWeight: 500 }}>{activeSpectrumBook.author}</span>
+                          {activeSpectrumBook.rating > 0 && (
+                            <>
+                              <span style={{ opacity: 0.45 }}>·</span>
+                              <span style={{ color: isLight ? '#b07d2b' : '#d9a962', fontSize: 12 }}>
+                                {'★'.repeat(activeSpectrumBook.rating)}
+                              </span>
+                            </>
+                          )}
+                        </div>
+
+                        {/* Metadata Pills: Status, Pages/Format, Saved Pages, ISBN */}
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            gap: 6,
+                            marginTop: 8
+                          }}
+                        >
+                          <span
+                            style={{
+                              ...pillBadgeStyle,
+                              background:
+                                statusKey === 'reading'
+                                  ? 'rgba(132, 169, 140, 0.20)'
+                                  : statusKey === 'finished'
+                                  ? 'rgba(217, 169, 98, 0.18)'
+                                  : pillBadgeStyle.background,
+                              color:
+                                statusKey === 'reading'
+                                  ? isLight
+                                    ? '#284d35'
+                                    : '#cce3d1'
+                                  : statusKey === 'finished'
+                                  ? isLight
+                                    ? '#825a1a'
+                                    : '#edd09d'
+                                  : secondaryText
+                            }}
+                          >
+                            {statusLabel}
                           </span>
+
+                          <span style={pillBadgeStyle}>
+                            {activeSpectrumBook.pageCount || 300} p ·{' '}
+                            {activeDim.isHardcover ? 'Hardcover' : 'Paperback'}
+                          </span>
+
+                          {savedEntriesCount > 0 && (
+                            <span
+                              style={{
+                                ...pillBadgeStyle,
+                                color: isLight ? '#284d35' : '#cce3d1',
+                                background: 'rgba(132, 169, 140, 0.15)'
+                              }}
+                            >
+                              {savedEntriesCount} saved
+                            </span>
+                          )}
+
+                          {activeSpectrumBook.isbn && (
+                            <span style={pillBadgeStyle}>ISBN {activeSpectrumBook.isbn}</span>
+                          )}
                         </div>
                       </div>
                     </div>
 
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                    {/* Dedicated Action Buttons Bar (Full width on mobile so zero overlap with cover/title!) */}
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'nowrap',
+                        gap: 8,
+                        alignItems: 'center',
+                        width: isMobile ? '100%' : 'auto'
+                      }}
+                    >
                       <button
                         onClick={() =>
                           activeSpectrumBook.id !== undefined &&
                           onStartBookTimer(activeSpectrumBook.id)
                         }
                         style={{
-                          height: 38,
-                          padding: '0 14px',
+                          flex: isMobile ? 1 : 'initial',
+                          height: 39,
+                          padding: isMobile ? '0 10px' : '0 14px',
                           borderRadius: 11,
                           border: '1px solid rgba(132, 169, 140, 0.48)',
                           background: isLight ? '#2b4734' : 'rgba(132, 169, 140, 0.22)',
@@ -1057,7 +1207,9 @@ export function ReadingRoomView({
                           cursor: 'pointer',
                           display: 'flex',
                           alignItems: 'center',
-                          gap: 7
+                          justifyContent: 'center',
+                          gap: 6,
+                          whiteSpace: 'nowrap'
                         }}
                       >
                         <svg
@@ -1084,8 +1236,9 @@ export function ReadingRoomView({
                           setIsAddTimeOpen((v) => !v);
                         }}
                         style={{
-                          height: 38,
-                          padding: '0 13px',
+                          flex: isMobile ? 1 : 'initial',
+                          height: 39,
+                          padding: isMobile ? '0 10px' : '0 13px',
                           borderRadius: 11,
                           border: cardBorder,
                           background: isLight
@@ -1094,7 +1247,8 @@ export function ReadingRoomView({
                           color: primaryText,
                           fontSize: 12.5,
                           fontWeight: 600,
-                          cursor: 'pointer'
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap'
                         }}
                       >
                         {isAddTimeOpen ? '✕ Cancel' : '+ Add Time'}
@@ -1107,8 +1261,9 @@ export function ReadingRoomView({
                         }
                         title="Open Saved Pages"
                         style={{
-                          width: 38,
-                          height: 38,
+                          width: 39,
+                          height: 39,
+                          flexShrink: 0,
                           borderRadius: 11,
                           border: '1px solid rgba(132, 169, 140, 0.4)',
                           background: 'rgba(132, 169, 140, 0.16)',
@@ -1126,8 +1281,9 @@ export function ReadingRoomView({
                         }
                         title="Locate on 3D Shelf"
                         style={{
-                          width: 38,
-                          height: 38,
+                          width: 39,
+                          height: 39,
+                          flexShrink: 0,
                           borderRadius: 11,
                           border: cardBorder,
                           background: isLight
@@ -1141,6 +1297,52 @@ export function ReadingRoomView({
                       </button>
                     </div>
                   </div>
+
+                  {/* Book Synopsis / Description Preview (Expandable on tap!) */}
+                  {hasRealSynopsis && (
+                    <div
+                      onClick={() => setIsSpectrumInfoExpanded((v) => !v)}
+                      style={{
+                        padding: '10px 13px',
+                        borderRadius: 13,
+                        background: isLight
+                          ? 'rgba(42, 34, 25, 0.038)'
+                          : 'rgba(255, 248, 240, 0.03)',
+                        border: cardBorder,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      <div
+                        style={{
+                          fontSize: 12.5,
+                          lineHeight: 1.48,
+                          color: secondaryText,
+                          ...(isSpectrumInfoExpanded
+                            ? {}
+                            : {
+                                display: '-webkit-box',
+                                WebkitLineClamp: 2,
+                                WebkitBoxOrient: 'vertical',
+                                overflow: 'hidden'
+                              })
+                        }}
+                      >
+                        {activeSpectrumBook.review}
+                      </div>
+                      {activeSpectrumBook.review.length > 135 && (
+                        <div
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 600,
+                            color: isLight ? '#7a5c38' : '#c9b293',
+                            marginTop: 4
+                          }}
+                        >
+                          {isSpectrumInfoExpanded ? 'Show less' : 'Read synopsis'}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Inline Manual "+ Add Time" Drawer */}
                   {isAddTimeOpen && activeSpectrumBook.id !== undefined && (

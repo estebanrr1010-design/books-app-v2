@@ -12,6 +12,41 @@ export function getBookcaseFloorY(shelfCount: number): number {
   return -((shelfCount - 1) / 2) * SHELF_HEIGHT_GAP - 1.67;
 }
 
+export function getResponsiveShelfCameraPose(
+  aspect: number,
+  totalShelves = 3
+): {
+  portraitT: number;
+  fov: number;
+  camY: number;
+  camZ: number;
+  pickingZ: number;
+} {
+  const safeAspect = Math.max(0.38, aspect || 1.4);
+  const portraitT = THREE.MathUtils.clamp((1.08 - safeAspect) / 0.6, 0, 1);
+  const fov = THREE.MathUtils.lerp(45, 54, portraitT);
+  const tanHalfV = Math.tan(THREE.MathUtils.degToRad(fov * 0.5));
+  const tanHalfH = Math.max(0.18, tanHalfV * safeAspect);
+
+  const neededSpanY = Math.max(3, totalShelves) * SHELF_HEIGHT_GAP + 2.4;
+  const zForHeight = (neededSpanY * 0.5) / tanHalfV;
+
+  // Ensure narrow portrait phone screens fit practically the entire 13.2-unit bookcase width
+  const targetWidthSpan = THREE.MathUtils.lerp(SHELF_WIDTH + 3.2, 12.4, portraitT);
+  const zForWidth = (targetWidthSpan * 0.5) / tanHalfH;
+
+  const camZ = THREE.MathUtils.clamp(Math.max(14.5, zForHeight, zForWidth), 14.5, 26.0);
+  const pickingZ = THREE.MathUtils.clamp(camZ - 0.5, 13.9, 25.5);
+
+  return {
+    portraitT,
+    fov,
+    camY: 0.15,
+    camZ,
+    pickingZ
+  };
+}
+
 export interface ResolvedBookData {
   title: string;
   author: string;

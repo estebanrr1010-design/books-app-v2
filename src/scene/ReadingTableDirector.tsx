@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { SavedBook } from '../db';
@@ -7,7 +7,8 @@ import {
   getBookDimensions,
   getBookcaseFloorY,
   getFoilColors,
-  getInstantCoverSrc
+  getInstantCoverSrc,
+  getResponsiveShelfCameraPose
 } from '../books/bookUtils';
 import { audioManager } from '../audio/SoundSystem';
 import {
@@ -32,7 +33,9 @@ export interface ReadingTableSessionSpec {
   book: SavedBook;
   shelfPos: [number, number, number];
   shelfLeanZ: number;
-  spotlightStartPos: [number, number, number];
+  startPos: [number, number, number];
+  startQuat: [number, number, number, number];
+  startScale: number;
 }
 
 const DARK_TABLE_WOOD = new THREE.Color('#704f38');
@@ -46,11 +49,11 @@ const LAMP_SHADE_OFF = new THREE.Color('#e5ddd0');
 const LAMP_BULB_ON = new THREE.Color('#fff5d6');
 const LAMP_BULB_OFF = new THREE.Color('#cfc8bc');
 
-const VEC_SHELF_NEUTRAL_CAM = new THREE.Vector3(0, 0.15, 14.2);
 const VEC_SHELF_NEUTRAL_LOOK = new THREE.Vector3(0, 0, 0);
 
 // Center of the reading table sitting across from the bookcase on the shared hardwood floor
-const TABLE_CENTER_Z = 15.6;
+// (Placed at z = 29.5 so table front edge z = 27.25 stays strictly behind mobile neutral shelf camera z <= 26.0!)
+const TABLE_CENTER_Z = 29.5;
 const TABLE_SURFACE_OFFSET_Y = 3.02;
 
 function smootherstep01(x: number): number {
@@ -805,7 +808,6 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
   const ribbonMeshRef = useRef<THREE.Mesh>(null!);
   const dummyPointerRef = useRef({ x: 0, y: 0 });
   const lookMat = useMemo(() => new THREE.Matrix4(), []);
-  const targetCamQuat = useMemo(() => new THREE.Quaternion(), []);
   const curLookTargetRef = useRef(new THREE.Vector3(0, 0.45, 0));
 
   const [hoveredChoice, setHoveredChoice] = React.useState<'timer' | 'stopwatch' | null>(null);
@@ -1049,13 +1051,40 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
   const p3Vec = useMemo(() => new THREE.Vector3(), []);
   const flightPos = useMemo(() => new THREE.Vector3(), []);
   const camStartPosRef = useRef(new THREE.Vector3(0, 0.45, 9.0));
+  const camStartLookRef = useRef(new THREE.Vector3(0, 0.45, 5.0));
+  const stageStartCamPosRef = useRef(new THREE.Vector3(0, 0.45, 9.0));
+  const stageStartLookRef = useRef(new THREE.Vector3(0, 0.45, 5.0));
+  const closeEndCamPosRef = useRef(new THREE.Vector3());
+  const closeEndLookRef = useRef(new THREE.Vector3());
+  const capturedReturnStartRef = useRef(false);
+  const camForwardScratch = useMemo(() => new THREE.Vector3(), []);
+  const lookBlendScratch = useMemo(() => new THREE.Vector3(), []);
   const camGoalPos = useMemo(() => new THREE.Vector3(), []);
   const camGoalLook = useMemo(() => new THREE.Vector3(), []);
   const tableOverviewLook = useMemo(() => new THREE.Vector3(), []);
+  const shelfNeutralCamScratch = useMemo(() => new THREE.Vector3(), []);
   const startQuat = useMemo(() => new THREE.Quaternion(), []);
   const endQuat = useMemo(() => new THREE.Quaternion(), []);
   const curQuat = useMemo(() => new THREE.Quaternion(), []);
   const eulerScratch = useMemo(() => new THREE.Euler(), []);
+
+  // Synchronously seed exact live pose on React commit so Frame 0 has zero 1-frame blink or jump!
+  useLayoutEffect(() => {
+    if (!session || stage === 'idle') {
+      if (flyingBookWrapRef.current) flyingBookWrapRef.current.visible = false;
+      if (tableOpenBookGroupRef.current) tableOpenBookGroupRef.current.visible = false;
+      return;
+    }
+    if (stage === 'flying-to-table' && flyingBookWrapRef.current) {
+      flyingBookWrapRef.current.position.set(...session.startPos);
+      flyingBookWrapRef.current.quaternion.set(...session.startQuat);
+      flyingBookWrapRef.current.scale.setScalar(session.startScale);
+      flyingBookWrapRef.current.visible = true;
+      if (tableOpenBookGroupRef.current) {
+        tableOpenBookGroupRef.current.visible = false;
+      }
+    }
+  }, [session, stage]);
 
   const applyZeroClippingBookOpenPose = (openP: number, stackThick: number) => {
     const clampedP = THREE.MathUtils.clamp(openP, 0, 1);
@@ -1110,12 +1139,15 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       }
     }
 
-    // 2. Stage transition bookkeeping
+    // 2. Stage transition bookkeeping (capture exact camera ray so every stage handoff is C1-smooth!)
     const curSessionId = session?.sessionId ?? -1;
     if (prevStageRef.current !== stage || prevSessionIdRef.current !== curSessionId) {
       prevStageRef.current = stage;
       prevSessionIdRef.current = curSessionId;
       stageElapsedRef.current = 0;
+
+      stageStartCamPosRef.current.copy(camera.position);
+      stageStartLookRef.current.copy(curLookTargetRef.current);
 
       if (stage === 'flying-to-table') {
         openSpreadProgressRef.current = 0;
@@ -1123,11 +1155,21 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
         playedLandingThumpRef.current = false;
         playedOpenRustleRef.current = false;
         camStartPosRef.current.copy(camera.position);
+
         if (session) {
-          curLookTargetRef.current.set(...session.spotlightStartPos);
+          p0Vec.set(...session.startPos);
+          const d0 = Math.max(2.5, camera.position.distanceTo(p0Vec));
+          camera.getWorldDirection(camForwardScratch);
+          // Point along the camera's EXACT current optical axis so Frame 0 has 0.00° rotation snap!
+          camStartLookRef.current
+            .copy(camera.position)
+            .addScaledVector(camForwardScratch, d0);
+          curLookTargetRef.current.copy(camStartLookRef.current);
+          stageStartLookRef.current.copy(camStartLookRef.current);
         }
       } else if (stage === 'flying-to-shelf') {
         completedToShelfRef.current = false;
+        capturedReturnStartRef.current = false;
       }
     }
 
@@ -1141,37 +1183,56 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
     const t = stageElapsedRef.current;
 
     const aspect = size.height > 0 ? size.width / size.height : 1.4;
-    const portraitT = THREE.MathUtils.clamp((1.05 - aspect) / 0.58, 0, 1);
+    const shelfCam = getResponsiveShelfCameraPose(aspect, totalShelves);
+    const portraitT = shelfCam.portraitT;
+    const perspCam = camera as THREE.PerspectiveCamera;
+    if (Math.abs(perspCam.fov - shelfCam.fov) > 0.04) {
+      perspCam.fov = THREE.MathUtils.lerp(perspCam.fov, shelfCam.fov, Math.min(1, dt * 8));
+      perspCam.updateProjectionMatrix();
+    }
+
+    const tanHalfVFov = Math.tan(THREE.MathUtils.degToRad(perspCam.fov * 0.5));
+    const tanHalfHFov = Math.max(0.18, tanHalfVFov * aspect);
     const tableBookRestY = tableTopY + 0.112 + bookSpec.dim.thickness / 2;
 
     // -----------------------------------------------------------------
-    // STAGE 1: SLOWER, GRACEFUL BOOK FLIGHT + WIDER CAMERA TRACKING ARC
+    // STAGE 1: SEAMLESS ZERO-JUMP BOOK FLIGHT + WIDE PULLED-BACK TRACKING CAMERA
     // -----------------------------------------------------------------
     if (stage === 'flying-to-table') {
-      const flightDur = 3.75; // Slower, unhurried glide across the study room!
+      const flightDur = 3.85;
       const u = THREE.MathUtils.clamp(t / flightDur, 0, 1);
       const e = smootherstep01(u);
 
       if (flyingBookWrapRef.current) flyingBookWrapRef.current.visible = true;
       if (tableOpenBookGroupRef.current) tableOpenBookGroupRef.current.visible = false;
 
-      p0Vec.set(...session.spotlightStartPos);
-      p1Vec.set(2.35, Math.max(session.spotlightStartPos[1] + 0.35, tableTopY + 2.55), 8.6);
-      p2Vec.set(1.15, tableTopY + 1.55, 13.8);
+      p0Vec.set(...session.startPos);
+      p1Vec.set(
+        session.startPos[0] * 0.45 + 2.6,
+        Math.max(session.startPos[1] + 0.55, tableTopY + 2.75),
+        THREE.MathUtils.lerp(session.startPos[2], TABLE_CENTER_Z, 0.34)
+      );
+      p2Vec.set(
+        1.35,
+        tableTopY + 1.80,
+        THREE.MathUtils.lerp(session.startPos[2], TABLE_CENTER_Z, 0.78)
+      );
       p3Vec.set(-bookSpec.coverW * 0.5, tableBookRestY, TABLE_CENTER_Z);
       evalCubicBezier(flightPos, p0Vec, p1Vec, p2Vec, p3Vec, e);
 
-      // Gentle mid-flight banking & smooth landing orientation
-      startQuat.setFromEuler(eulerScratch.set(0, -Math.PI / 2, 0));
+      // Start from the book's EXACT live quaternion & scale (zero jump on Frame 0!)
+      startQuat.set(...session.startQuat);
       const mBasis = SCRATCH_BASIS_MAT;
       mBasis.makeBasis(VEC_LOCAL_X_TO_UP, VEC_LOCAL_Y_TO_NORTH, VEC_LOCAL_Z_TO_LEFT);
       endQuat.setFromRotationMatrix(mBasis);
-      curQuat.slerpQuaternions(startQuat, endQuat, smootherstep01(THREE.MathUtils.clamp(u * 1.03, 0, 1)));
+      curQuat.slerpQuaternions(startQuat, endQuat, e);
 
       if (flyingBookWrapRef.current) {
         flyingBookWrapRef.current.position.copy(flightPos);
         flyingBookWrapRef.current.quaternion.copy(curQuat);
-        flyingBookWrapRef.current.scale.setScalar(THREE.MathUtils.lerp(0.96, 0.88, e));
+        flyingBookWrapRef.current.scale.setScalar(
+          THREE.MathUtils.lerp(session.startScale, 0.88, e)
+        );
       }
 
       if (u > 0.93 && !playedLandingThumpRef.current) {
@@ -1179,30 +1240,32 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
         audioManager.playThump();
       }
 
-      // Wide orbital crane camera pulled much further back (radius ~7.5, arriving at z = 7.45)
-      // while directly tracking the flying book onto the centered reading table!
-      const turnAngle = e * Math.PI;
-      const arrivalZ = 7.45 - portraitT * 1.55;
-      const arrivalY = tableTopY + 4.10;
-      const camX = Math.sin(turnAngle) * THREE.MathUtils.lerp(7.35, 8.25, portraitT);
+      // Aspect-aware wide crane orbit pulled well back on phones so book, bookcase & table all frame cleanly
+      const turnSin = Math.sin(e * Math.PI);
+      const orbitSideX = Math.max(10.0, 4.10 / tanHalfHFov);
+      const arrivalBackZ = Math.max(8.9, 3.85 / tanHalfHFov);
+      const arrivalY = tableTopY + THREE.MathUtils.lerp(4.45, 7.10, portraitT);
+      const arrivalZ = TABLE_CENTER_Z - arrivalBackZ;
+
+      const camX = THREE.MathUtils.lerp(camStartPosRef.current.x, 0, e) + turnSin * orbitSideX;
       const camY =
         THREE.MathUtils.lerp(camStartPosRef.current.y, arrivalY, e) +
-        Math.sin(turnAngle) * 0.55;
+        turnSin * THREE.MathUtils.lerp(1.05, 1.95, portraitT);
       const camZ =
-        THREE.MathUtils.lerp(camStartPosRef.current.z, arrivalZ, e) -
-        Math.sin(turnAngle) * 1.35;
-      camGoalPos.set(camX, camY, camZ);
+        THREE.MathUtils.lerp(camStartPosRef.current.z, arrivalZ, e) - turnSin * 2.1;
 
-      // Direct tracking of the live book position, blending cleanly onto the centered table overview on touchdown
-      const settleBlend = smoothstepRange(0.68, 1.0, u);
-      tableOverviewLook.set(0, tableTopY + 0.20, TABLE_CENTER_Z);
-      camGoalLook.lerpVectors(flightPos, tableOverviewLook, settleBlend);
+      camera.position.set(camX, camY, camZ);
 
-      camera.position.lerp(camGoalPos, Math.min(1, dt * 5.4));
-      curLookTargetRef.current.lerp(camGoalLook, Math.min(1, dt * 8.5));
+      // C1-continuous look target: exact initial optical ray -> gliding book -> centered table touchdown
+      const lockToBook = smootherstep01(THREE.MathUtils.clamp(u / 0.24, 0, 1));
+      lookBlendScratch.lerpVectors(camStartLookRef.current, flightPos, lockToBook);
+
+      const settleBlend = smootherstep01(THREE.MathUtils.clamp((u - 0.68) / 0.32, 0, 1));
+      tableOverviewLook.set(0, tableTopY + 0.16, TABLE_CENTER_Z);
+      curLookTargetRef.current.lerpVectors(lookBlendScratch, tableOverviewLook, settleBlend);
+
       lookMat.lookAt(camera.position, curLookTargetRef.current, VEC_LOCAL_X_TO_UP);
-      targetCamQuat.setFromRotationMatrix(lookMat);
-      camera.quaternion.slerp(targetCamQuat, Math.min(1, dt * 8.5));
+      camera.quaternion.setFromRotationMatrix(lookMat);
 
       if (controlsRef.current) {
         controlsRef.current.target.copy(curLookTargetRef.current);
@@ -1216,7 +1279,7 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
     }
 
     // -----------------------------------------------------------------
-    // STAGE 2: ZERO-CLIPPING BOOK OPEN + FURTHER-BACK PARALLEL-TO-PAGES VIEW
+    // STAGE 2: ZERO-CLIPPING BOOK OPEN + ASPECT-AWARE PARALLEL-TO-PAGES VIEW
     // -----------------------------------------------------------------
     if (stage === 'choosing-mode') {
       if (!playedOpenRustleRef.current) {
@@ -1236,20 +1299,17 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       if (tableOpenBookGroupRef.current) tableOpenBookGroupRef.current.visible = true;
       applyZeroClippingBookOpenPose(openP, bookSpec.stackThick);
 
-      const overheadHeight = THREE.MathUtils.lerp(5.35, 6.65, portraitT);
-      const camShiftBlend = smoothstepRange(0.22, 1.15, t);
-      camGoalPos.set(
-        0,
-        THREE.MathUtils.lerp(tableTopY + 4.10, tableTopY + overheadHeight, camShiftBlend),
-        THREE.MathUtils.lerp(7.45 - portraitT * 1.55, TABLE_CENTER_Z - 0.25, camShiftBlend)
-      );
-      camGoalLook.set(0, tableTopY + 0.10, TABLE_CENTER_Z + 0.03);
+      // Fit >= 5.55 world units horizontally so open book (2.77u), blotter (4.45u), lamp & table edges all show cleanly on phones!
+      const overheadHeight = Math.max(6.20, 2.78 / tanHalfHFov);
+      const camBlend = smootherstep01(THREE.MathUtils.clamp(t / 0.95, 0, 1));
 
-      camera.position.lerp(camGoalPos, Math.min(1, dt * 4.2));
-      curLookTargetRef.current.lerp(camGoalLook, Math.min(1, dt * 5.2));
+      camGoalPos.set(0, tableTopY + overheadHeight, TABLE_CENTER_Z - 0.32);
+      camGoalLook.set(0, tableTopY + 0.10, TABLE_CENTER_Z + 0.02);
+
+      camera.position.lerpVectors(stageStartCamPosRef.current, camGoalPos, camBlend);
+      curLookTargetRef.current.lerpVectors(stageStartLookRef.current, camGoalLook, camBlend);
       lookMat.lookAt(camera.position, curLookTargetRef.current, VEC_LOCAL_X_TO_UP);
-      targetCamQuat.setFromRotationMatrix(lookMat);
-      camera.quaternion.slerp(targetCamQuat, Math.min(1, dt * 5.8));
+      camera.quaternion.setFromRotationMatrix(lookMat);
 
       if (controlsRef.current) {
         controlsRef.current.target.copy(curLookTargetRef.current);
@@ -1258,7 +1318,7 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
     }
 
     // -----------------------------------------------------------------
-    // STAGE 3 & 4: FURTHER-BACK, DEAD-CENTERED LOW ANGLE (Book & Clock 100% Aligned!)
+    // STAGE 3 & 4: WIDE LOW-ANGLE STUDY TABLE VIEW (Full Table, Lamp & Centered Open Book!)
     // -----------------------------------------------------------------
     if (stage === 'reading-active' || stage === 'confirm-stop') {
       openSpreadProgressRef.current = THREE.MathUtils.damp(
@@ -1271,18 +1331,20 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       if (tableOpenBookGroupRef.current) tableOpenBookGroupRef.current.visible = true;
       applyZeroClippingBookOpenPose(openSpreadProgressRef.current, bookSpec.stackThick);
 
-      // Strictly centered on x = 0 (aligned identically with the centered circular clock!) and pulled further back!
-      const lowDistZ = THREE.MathUtils.lerp(5.55, 6.85, portraitT);
-      const lowHeightY = THREE.MathUtils.lerp(1.68, 2.02, portraitT);
+      // Fit >= 7.25 world units horizontally so the 7.8u study table, drawers, full brass lamp & centered open book
+      // frame comfortably with clean vertical room above (for circular timer) and below (for mobile controls)!
+      const lowDistZ = Math.max(7.45, 3.62 / tanHalfHFov);
+      const lowHeightY = lowDistZ * 0.268;
+      const lowLookY = tableTopY + THREE.MathUtils.lerp(0.76, 0.46, portraitT);
+      const camBlend = smootherstep01(THREE.MathUtils.clamp(t / 0.92, 0, 1));
 
       camGoalPos.set(0, tableTopY + lowHeightY, TABLE_CENTER_Z - lowDistZ);
-      camGoalLook.set(0, tableTopY + 0.68, TABLE_CENTER_Z + 0.12);
+      camGoalLook.set(0, lowLookY, TABLE_CENTER_Z + 0.08);
 
-      camera.position.lerp(camGoalPos, Math.min(1, dt * 4.4));
-      curLookTargetRef.current.lerp(camGoalLook, Math.min(1, dt * 5.4));
+      camera.position.lerpVectors(stageStartCamPosRef.current, camGoalPos, camBlend);
+      curLookTargetRef.current.lerpVectors(stageStartLookRef.current, camGoalLook, camBlend);
       lookMat.lookAt(camera.position, curLookTargetRef.current, VEC_LOCAL_X_TO_UP);
-      targetCamQuat.setFromRotationMatrix(lookMat);
-      camera.quaternion.slerp(targetCamQuat, Math.min(1, dt * 5.8));
+      camera.quaternion.setFromRotationMatrix(lookMat);
 
       if (controlsRef.current) {
         controlsRef.current.target.copy(curLookTargetRef.current);
@@ -1291,29 +1353,38 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
     }
 
     // -----------------------------------------------------------------
-    // STAGE 5: ZERO-CLIPPING BOOK CLOSE + SLOWER, TRACKED RETURN FLIGHT TO SHELF
+    // STAGE 5: ZERO-CLIPPING BOOK CLOSE + WIDE TRACKED RETURN FLIGHT TO SHELF
     // -----------------------------------------------------------------
     if (stage === 'flying-to-shelf') {
-      const closeDur = 0.64;
-      const returnFlightDur = 3.45;
+      const closeDur = 0.62;
+      const returnFlightDur = 3.35;
+      const closeBackZ = Math.max(8.6, 3.75 / tanHalfHFov);
+      const closeHeightY = THREE.MathUtils.lerp(3.6, 5.8, portraitT);
 
       if (t < closeDur) {
         const closeU = THREE.MathUtils.clamp(t / closeDur, 0, 1);
         const openP = 1 - easeInOutCubic(closeU);
+        const closeBlend = smootherstep01(closeU);
         openSpreadProgressRef.current = openP;
 
         if (tableOpenBookGroupRef.current) tableOpenBookGroupRef.current.visible = true;
         if (flyingBookWrapRef.current) flyingBookWrapRef.current.visible = false;
         applyZeroClippingBookOpenPose(openP, bookSpec.stackThick);
 
-        camGoalPos.set(0, tableTopY + 2.95, TABLE_CENTER_Z - 6.4);
-        camGoalLook.set(0, tableTopY + 0.22, TABLE_CENTER_Z);
-        camera.position.lerp(camGoalPos, Math.min(1, dt * 4.2));
-        curLookTargetRef.current.lerp(camGoalLook, Math.min(1, dt * 5.0));
+        camGoalPos.set(0, tableTopY + closeHeightY, TABLE_CENTER_Z - closeBackZ);
+        camGoalLook.set(0, tableTopY + 0.20, TABLE_CENTER_Z);
+
+        camera.position.lerpVectors(stageStartCamPosRef.current, camGoalPos, closeBlend);
+        curLookTargetRef.current.lerpVectors(stageStartLookRef.current, camGoalLook, closeBlend);
         lookMat.lookAt(camera.position, curLookTargetRef.current, VEC_LOCAL_X_TO_UP);
-        targetCamQuat.setFromRotationMatrix(lookMat);
-        camera.quaternion.slerp(targetCamQuat, Math.min(1, dt * 5.5));
+        camera.quaternion.setFromRotationMatrix(lookMat);
         return;
+      }
+
+      if (!capturedReturnStartRef.current) {
+        capturedReturnStartRef.current = true;
+        closeEndCamPosRef.current.copy(camera.position);
+        closeEndLookRef.current.copy(curLookTargetRef.current);
       }
 
       if (tableOpenBookGroupRef.current) tableOpenBookGroupRef.current.visible = false;
@@ -1323,11 +1394,15 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       const e = smootherstep01(u);
 
       p0Vec.set(-bookSpec.coverW * 0.5, tableBookRestY, TABLE_CENTER_Z);
-      p1Vec.set(2.15, tableTopY + 2.15, 13.0);
+      p1Vec.set(
+        2.45,
+        tableTopY + 2.35,
+        THREE.MathUtils.lerp(TABLE_CENTER_Z, session.shelfPos[2], 0.26)
+      );
       p2Vec.set(
-        THREE.MathUtils.lerp(2.3, session.shelfPos[0], 0.55),
-        Math.max(session.shelfPos[1] + 0.45, tableTopY + 2.35),
-        5.8
+        THREE.MathUtils.lerp(2.5, session.shelfPos[0], 0.55),
+        Math.max(session.shelfPos[1] + 0.55, tableTopY + 2.45),
+        THREE.MathUtils.lerp(TABLE_CENTER_Z, session.shelfPos[2], 0.72)
       );
       p3Vec.set(...session.shelfPos);
       evalCubicBezier(flightPos, p0Vec, p1Vec, p2Vec, p3Vec, e);
@@ -1344,22 +1419,28 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
         flyingBookWrapRef.current.scale.setScalar(THREE.MathUtils.lerp(0.88, 1.0, e));
       }
 
-      const turnBackAngle = (1 - e) * Math.PI;
-      const camX = Math.sin(turnBackAngle) * THREE.MathUtils.lerp(7.1, 8.0, portraitT);
+      shelfNeutralCamScratch.set(0, shelfCam.camY, shelfCam.camZ);
+      const turnSin = Math.sin(e * Math.PI);
+      const orbitSideX = Math.max(9.6, 3.95 / tanHalfHFov);
+
+      const camX = THREE.MathUtils.lerp(closeEndCamPosRef.current.x, 0, e) + turnSin * orbitSideX;
       const camY =
-        THREE.MathUtils.lerp(tableTopY + 2.95, VEC_SHELF_NEUTRAL_CAM.y, e) +
-        Math.sin(turnBackAngle) * 0.45;
-      const camZ = THREE.MathUtils.lerp(9.2, VEC_SHELF_NEUTRAL_CAM.z, e);
-      camGoalPos.set(camX, camY, camZ);
+        THREE.MathUtils.lerp(closeEndCamPosRef.current.y, shelfNeutralCamScratch.y, e) +
+        turnSin * THREE.MathUtils.lerp(0.85, 1.65, portraitT);
+      const camZ = THREE.MathUtils.lerp(closeEndCamPosRef.current.z, shelfNeutralCamScratch.z, e);
+      camera.position.set(camX, camY, camZ);
 
-      const shelfFocusBlend = smoothstepRange(0.55, 1.0, u);
-      camGoalLook.lerpVectors(flightPos, VEC_SHELF_NEUTRAL_LOOK, shelfFocusBlend);
+      const lockBook = smootherstep01(THREE.MathUtils.clamp(u / 0.2, 0, 1));
+      lookBlendScratch.lerpVectors(closeEndLookRef.current, flightPos, lockBook);
+      const shelfFocusBlend = smootherstep01(THREE.MathUtils.clamp((u - 0.56) / 0.44, 0, 1));
+      curLookTargetRef.current.lerpVectors(
+        lookBlendScratch,
+        VEC_SHELF_NEUTRAL_LOOK,
+        shelfFocusBlend
+      );
 
-      camera.position.lerp(camGoalPos, Math.min(1, dt * 5.2));
-      curLookTargetRef.current.lerp(camGoalLook, Math.min(1, dt * 8.0));
       lookMat.lookAt(camera.position, curLookTargetRef.current, VEC_LOCAL_X_TO_UP);
-      targetCamQuat.setFromRotationMatrix(lookMat);
-      camera.quaternion.slerp(targetCamQuat, Math.min(1, dt * 8.0));
+      camera.quaternion.setFromRotationMatrix(lookMat);
 
       if (controlsRef.current) {
         controlsRef.current.target.copy(curLookTargetRef.current);
@@ -1379,7 +1460,7 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
   const tableD = 4.5;
 
   return (
-    <group>
+    <group visible={stage !== 'idle'}>
       {/* Floor Contact Shadow beneath the 4-legged Study Desk */}
       <mesh
         position={[0, floorY + 0.006, TABLE_CENTER_Z]}
@@ -1620,8 +1701,8 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
         <planeGeometry args={[5.8, 4.0]} />
       </mesh>
 
-      {/* CLOSED FLYING BOOK (Shelf <-> Table Transit) */}
-      <group ref={flyingBookWrapRef} visible={false}>
+      {/* CLOSED FLYING BOOK (Shelf <-> Table Transit) — tagged isSelectedBook so Spotlight blur pass excludes it! */}
+      <group ref={flyingBookWrapRef} userData={{ isSelectedBook: true }}>
         {activeBook && bookSpec && (
           <group position={[0, bookSpec.zeroBookOffsetY, 0]}>
             <BookMesh

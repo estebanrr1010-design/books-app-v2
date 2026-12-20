@@ -5,7 +5,8 @@ import type { SavedBook } from '../db';
 import {
   SHELF_THICKNESS,
   getBookDimensions,
-  getBookcaseFloorY
+  getBookcaseFloorY,
+  getResponsiveShelfCameraPose
 } from '../books/bookUtils';
 import { audioManager } from '../audio/SoundSystem';
 import { BookMesh } from './BookMesh';
@@ -114,6 +115,9 @@ export function TrashcanDeleteDirector({
     // -----------------------------------------------------------------
     // 1. DEFINITIVE DEEP SIDE 64° CAMERA CHOREOGRAPHY
     // -----------------------------------------------------------------
+    const aspect = size.height > 0 ? size.width / size.height : 1.4;
+    const shelfCam = getResponsiveShelfCameraPose(aspect, totalShelves);
+
     if (t < tExitStart + 0.22) {
       const impactBoost = isTopShelf ? 1.18 : 1.0;
       const impactShake =
@@ -121,16 +125,15 @@ export function TrashcanDeleteDirector({
           ? Math.sin((t - tLand) * 56) * Math.exp(-(t - tLand) * 15) * 0.05 * impactBoost
           : 0;
 
-      // Preserve exact Deep Side 64° ray while backing out slightly along that same ray on narrow portrait phones
-      const aspect = size.height > 0 ? size.width / size.height : 1.4;
-      const portraitT = THREE.MathUtils.clamp((1.05 - aspect) / 0.58, 0, 1);
-      const rayScale = THREE.MathUtils.lerp(1.0, 1.48, portraitT);
+      // Preserve exact Deep Side 64° ray while backing out along that same ray on narrow portrait phones
+      const portraitT = shelfCam.portraitT;
+      const rayScale = THREE.MathUtils.lerp(1.0, 1.66, portraitT);
 
       const lookShiftX = -0.35;
       const lookZ = THREE.MathUtils.lerp(2.95, 2.32, portraitT);
       // Base 64° vector relative to lookAt: (7.50, 1.16, 3.80)
       const rayDX = 7.50 * rayScale;
-      const rayDY = 1.16 * THREE.MathUtils.lerp(1.0, 1.18, portraitT);
+      const rayDY = 1.16 * THREE.MathUtils.lerp(1.0, 1.24, portraitT);
       const rayDZ = 3.80 * rayScale;
 
       // For Top Shelf throws, briefly glance slightly higher at pop-out and track smoothly down into the basket
@@ -164,6 +167,7 @@ export function TrashcanDeleteDirector({
         camera.quaternion.slerp(lookDummy.quaternion, lookLerp);
       }
     } else {
+      VEC_NEUTRAL_CAM.set(0, shelfCam.camY, shelfCam.camZ);
       camera.position.lerp(VEC_NEUTRAL_CAM, dt * 4.2);
       if (controlsRef.current) {
         controlsRef.current.target.lerp(VEC_NEUTRAL_LOOK, dt * 4.2);

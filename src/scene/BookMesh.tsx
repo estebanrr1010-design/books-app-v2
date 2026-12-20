@@ -144,6 +144,12 @@ function createTaperedWingBlockGeometry(
   return geom;
 }
 
+export interface LiveBookPose {
+  pos: [number, number, number];
+  quat: [number, number, number, number];
+  scale: number;
+}
+
 export interface BookMeshProps {
   book: SavedBook;
   shelfX: number;
@@ -168,6 +174,7 @@ export interface BookMeshProps {
   isMobile: boolean;
   hasSelection: boolean;
   keepShelfVisibleOnSelect?: boolean;
+  livePosesRef?: React.MutableRefObject<Map<number, LiveBookPose>>;
   placementMode: 'glide' | 'dpad';
   ghostNormPos: { x: number; y: number } | null;
   pointerPos: React.MutableRefObject<{ x: number; y: number }>;
@@ -201,6 +208,7 @@ export const BookMesh = React.memo(function BookMesh({
   isMobile,
   hasSelection,
   keepShelfVisibleOnSelect = false,
+  livePosesRef,
   placementMode,
   ghostNormPos,
   pointerPos,
@@ -832,15 +840,16 @@ export const BookMesh = React.memo(function BookMesh({
       const vh = Math.max(400, state.size.height);
       const targetZ = 5.0;
       const camDist = 9.0 - targetZ; // 4.0 units from steady inspection camera at z = 9.0
-      const fovRad = (45 * Math.PI) / 180;
+      const activeFov = (state.camera as THREE.PerspectiveCamera).fov || 45;
+      const fovRad = (activeFov * Math.PI) / 180;
       const visH = 2 * camDist * Math.tan(fovRad / 2);
       const visW = visH * (vw / vh);
 
-      // Top bar is hidden during spotlight, so topPx is minimal (20px) and book only nudges gently for info tab!
-      const topPx = 20;
-      let leftPx = 16;
-      let rightPx = vw - 16;
-      let bottomPx = vh - 86;
+      // Top bar is hidden during spotlight; keep generous breathing room on phones so book isn't jammed close to screen edges!
+      const topPx = isMobile ? 38 : 20;
+      let leftPx = isMobile ? 22 : 16;
+      let rightPx = vw - (isMobile ? 22 : 16);
+      let bottomPx = isMobile ? vh - 106 : vh - 86;
 
       if (isMobile) {
         if (isBookOpen) {
@@ -866,17 +875,24 @@ export const BookMesh = React.memo(function BookMesh({
       const targetX = normCenterX * visW;
       const targetY = 0.45 + normCenterY * visH;
 
-      const marginFactor = isBookOpen ? 0.90 : 0.82;
+      const marginFactor = isBookOpen
+        ? isMobile
+          ? 0.84
+          : 0.90
+        : isMobile
+        ? 0.72
+        : 0.82;
       const safeWorldW = ((rightPx - leftPx) / vw) * visW * marginFactor;
       const safeWorldH = ((safeBottomPx - topPx) / vh) * visH * marginFactor;
 
       const visualBookW = isBookOpen ? depth * 1.94 : depth * 1.08;
       const visualBookH = height * 1.05;
+      const maxSpotlightScale = isMobile ? 0.95 : 1.12;
 
       const targetScale = THREE.MathUtils.clamp(
-        Math.min(1.12, safeWorldW / visualBookW, safeWorldH / visualBookH),
+        Math.min(maxSpotlightScale, safeWorldW / visualBookW, safeWorldH / visualBookH),
         0.38,
-        1.12
+        maxSpotlightScale
       );
 
       SCRATCH_TARGET.set(targetX, targetY, targetZ);
@@ -949,6 +965,22 @@ export const BookMesh = React.memo(function BookMesh({
         m.depthWrite = true;
         m.needsUpdate = true;
       }
+    }
+
+    if (livePosesRef && book.id !== undefined && groupRef.current) {
+      let entry = livePosesRef.current.get(book.id);
+      if (!entry) {
+        entry = { pos: [0, 0, 0], quat: [0, 0, 0, 1], scale: 1 };
+        livePosesRef.current.set(book.id, entry);
+      }
+      entry.pos[0] = groupRef.current.position.x;
+      entry.pos[1] = groupRef.current.position.y;
+      entry.pos[2] = groupRef.current.position.z;
+      entry.quat[0] = groupRef.current.quaternion.x;
+      entry.quat[1] = groupRef.current.quaternion.y;
+      entry.quat[2] = groupRef.current.quaternion.z;
+      entry.quat[3] = groupRef.current.quaternion.w;
+      entry.scale = groupRef.current.scale.x;
     }
   });
 

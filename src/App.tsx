@@ -34,7 +34,7 @@ import {
   GhostBookPreview,
   type LampMood
 } from './scene/LibraryEnvironment';
-import { BookMesh } from './scene/BookMesh';
+import { BookMesh, type LiveBookPose } from './scene/BookMesh';
 import { AddBookModal, type AddBookSavePayload } from './scanner/IsbnScannerModal';
 import { SpineScannerModal } from './scanner/SpineScannerModal';
 import { OpenBookStudio } from './components/OpenBookStudio';
@@ -400,6 +400,7 @@ function MainShelfApp() {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const controlsRef = useRef<any>(null);
   const pointerPos = useRef({ x: 0, y: 0 });
+  const liveBookPosesRef = useRef<Map<number, LiveBookPose>>(new Map());
 
   const activeBook = useMemo(
     () => books.find((b) => b.id === selectedId) ?? null,
@@ -1019,9 +1020,22 @@ function MainShelfApp() {
         (pos.row - (totalShelves - 1) / 2) * SHELF_HEIGHT_GAP - 1.25 + SHELF_THICKNESS / 2;
       const shelfBookY = shelfTopY + dim.height / 2;
       const shelfWorldPos: [number, number, number] = [pos.x, shelfBookY, 0];
-      const startPos: [number, number, number] = fromSpotlight
-        ? [0, 0.45, 5.0]
-        : [pos.x, shelfBookY, 0.8];
+
+      const livePose = fromSpotlight ? liveBookPosesRef.current.get(targetBook.id) : undefined;
+      let startPos: [number, number, number];
+      let startQuat: [number, number, number, number];
+      let startScale: number;
+
+      if (livePose) {
+        startPos = [livePose.pos[0], livePose.pos[1], livePose.pos[2]];
+        startQuat = [livePose.quat[0], livePose.quat[1], livePose.quat[2], livePose.quat[3]];
+        startScale = livePose.scale;
+      } else {
+        startPos = [pos.x, shelfBookY, 0];
+        const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, pos.leanZ));
+        startQuat = [q.x, q.y, q.z, q.w];
+        startScale = 1.0;
+      }
 
       audioManager.playDeepSoftWhoosh();
       setActiveTab('shelf');
@@ -1043,7 +1057,9 @@ function MainShelfApp() {
         book: targetBook,
         shelfPos: shelfWorldPos,
         shelfLeanZ: pos.leanZ,
-        spotlightStartPos: startPos
+        startPos,
+        startQuat,
+        startScale
       });
       setTableStage('flying-to-table');
     },
@@ -1163,8 +1179,12 @@ function MainShelfApp() {
       ? THREE.MathUtils.clamp((timerGoalSeconds - elapsedSeconds) / timerGoalSeconds, 0, 1)
       : 1;
 
-  const dialSize = isMobile ? 210 : 236;
-  const dialStroke = 3.2;
+  const activeDisplaySeconds =
+    chronoMode === 'timer' && isPickingTimerDuration ? timerGoalSeconds : displayChronoSeconds;
+  const hasChronoHours = activeDisplaySeconds >= 3600;
+
+  const dialSize = isMobile ? 166 : 242;
+  const dialStroke = isMobile ? 3.0 : 3.2;
   const dialRadius = (dialSize - dialStroke * 2 - 4) / 2;
   const dialCircumference = 2 * Math.PI * dialRadius;
 
@@ -2629,309 +2649,368 @@ function MainShelfApp() {
       {activeTab === 'shelf' &&
         (tableStage === 'reading-active' || tableStage === 'confirm-stop') &&
         tableSession && (
-          <div
-            style={{
-              position: 'absolute',
-              top: isMobile ? 'calc(env(safe-area-inset-top, 0px) + 64px)' : '10.5%',
-              left: '50%',
-              transform: 'translateX(-50%)',
-              width: dialSize,
-              height: dialSize,
-              borderRadius: '50%',
-              background: isLight ? 'rgba(26, 22, 19, 0.70)' : 'rgba(18, 15, 13, 0.56)',
-              backdropFilter: 'blur(26px) saturate(180%)',
-              WebkitBackdropFilter: 'blur(26px) saturate(180%)',
-              boxShadow: isLight
-                ? '0 22px 48px rgba(34, 25, 16, 0.26), inset 0 1px 0 rgba(255, 248, 240, 0.16)'
-                : '0 24px 54px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 248, 240, 0.14)',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              zIndex: 95,
-              userSelect: 'none'
-            }}
-          >
-            <svg
-              width={dialSize}
-              height={dialSize}
-              viewBox={`0 0 ${dialSize} ${dialSize}`}
+          <>
+            {/* TOP FLOATING CIRCULAR TIMER / CHRONOMETER (Pure uncluttered time dial above the book on mobile!) */}
+            <div
               style={{
                 position: 'absolute',
-                inset: 0,
-                pointerEvents: 'none'
+                top: isMobile ? 'calc(env(safe-area-inset-top, 0px) + 42px)' : '8.5%',
+                left: '50%',
+                transform: 'translateX(-50%)',
+                width: dialSize,
+                height: dialSize,
+                borderRadius: '50%',
+                background: isLight ? 'rgba(26, 22, 19, 0.70)' : 'rgba(18, 15, 13, 0.56)',
+                backdropFilter: 'blur(26px) saturate(180%)',
+                WebkitBackdropFilter: 'blur(26px) saturate(180%)',
+                boxShadow: isLight
+                  ? '0 22px 48px rgba(34, 25, 16, 0.26), inset 0 1px 0 rgba(255, 248, 240, 0.16)'
+                  : '0 24px 54px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 248, 240, 0.14)',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                zIndex: 95,
+                userSelect: 'none'
               }}
             >
-              <circle
-                cx={dialSize / 2}
-                cy={dialSize / 2}
-                r={dialRadius}
-                fill="none"
-                stroke={
-                  chronoMode === 'timer'
-                    ? 'rgba(255, 248, 240, 0.13)'
-                    : 'rgba(255, 248, 240, 0.26)'
-                }
-                strokeWidth={chronoMode === 'timer' ? dialStroke : 1.75}
-              />
-
-              {chronoMode === 'timer' && (
+              <svg
+                width={dialSize}
+                height={dialSize}
+                viewBox={`0 0 ${dialSize} ${dialSize}`}
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  pointerEvents: 'none'
+                }}
+              >
                 <circle
                   cx={dialSize / 2}
                   cy={dialSize / 2}
                   r={dialRadius}
                   fill="none"
-                  stroke="#f7f1e6"
-                  strokeWidth={dialStroke}
-                  strokeLinecap="round"
-                  strokeDasharray={dialCircumference}
-                  strokeDashoffset={dialCircumference * (1 - timerRemainFraction)}
-                  transform={`rotate(-90 ${dialSize / 2} ${dialSize / 2})`}
+                  stroke={
+                    chronoMode === 'timer'
+                      ? 'rgba(255, 248, 240, 0.13)'
+                      : 'rgba(255, 248, 240, 0.26)'
+                  }
+                  strokeWidth={chronoMode === 'timer' ? dialStroke : 1.75}
                 />
-              )}
-            </svg>
 
-            {tableStage === 'reading-active' ? (
-              chronoMode === 'timer' && isPickingTimerDuration ? (
+                {chronoMode === 'timer' && (
+                  <circle
+                    cx={dialSize / 2}
+                    cy={dialSize / 2}
+                    r={dialRadius}
+                    fill="none"
+                    stroke="#f7f1e6"
+                    strokeWidth={dialStroke}
+                    strokeLinecap="round"
+                    strokeDasharray={dialCircumference}
+                    strokeDashoffset={
+                      dialCircumference * (1 - (isPickingTimerDuration ? 1 : timerRemainFraction))
+                    }
+                    transform={`rotate(-90 ${dialSize / 2} ${dialSize / 2})`}
+                  />
+                )}
+              </svg>
+
+              {isMobile ? (
+                /* PHONE VIEW: Pure, unclipped time readout inside the circle above the book */
                 <div
                   style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'center',
-                    gap: 11,
-                    padding: '4px 14px'
+                    fontSize: hasChronoHours ? 28 : 36,
+                    fontWeight: 500,
+                    letterSpacing: '0.01em',
+                    lineHeight: 1,
+                    color: '#faf5ec',
+                    fontVariantNumeric: 'tabular-nums',
+                    textAlign: 'center',
+                    padding: '0 10px'
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                    <button
-                      onClick={() => {
-                        audioManager.playButtonHum();
-                        setTimerGoalSeconds((cur) => {
-                          const curMin = Math.round(cur / 60);
-                          const step = curMin <= 10 ? 1 : 5;
-                          return Math.max(60, (curMin - step) * 60);
-                        });
-                      }}
-                      title="Decrease Time"
-                      style={{
-                        width: 30,
-                        height: 30,
-                        borderRadius: '50%',
-                        border: '1px solid rgba(255, 248, 240, 0.24)',
-                        background: 'rgba(255, 248, 240, 0.08)',
-                        color: '#faf5ec',
-                        fontSize: 17,
-                        fontWeight: 500,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        cursor: 'pointer',
-                        padding: 0
-                      }}
-                    >
-                      −
-                    </button>
+                  {formatChronometerDigits(activeDisplaySeconds)}
+                </div>
+              ) : tableStage === 'reading-active' ? (
+                chronoMode === 'timer' && isPickingTimerDuration ? (
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      gap: 11,
+                      padding: '4px 14px'
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <button
+                        onClick={() => {
+                          audioManager.playButtonHum();
+                          setTimerGoalSeconds((cur) => {
+                            const curMin = Math.round(cur / 60);
+                            const step = curMin <= 10 ? 1 : 5;
+                            return Math.max(60, (curMin - step) * 60);
+                          });
+                        }}
+                        title="Decrease Time"
+                        style={{
+                          width: 28,
+                          height: 28,
+                          borderRadius: '50%',
+                          border: '1px solid rgba(255, 248, 240, 0.24)',
+                          background: 'rgba(255, 248, 240, 0.08)',
+                          color: '#faf5ec',
+                          fontSize: 16,
+                          fontWeight: 500,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          cursor: 'pointer',
+                          padding: 0,
+                          flexShrink: 0
+                        }}
+                      >
+                        −
+                      </button>
 
+                      <div
+                        style={{
+                          fontSize: hasChronoHours ? 25 : 34,
+                          fontWeight: 500,
+                          letterSpacing: '0.01em',
+                          lineHeight: 1,
+                          color: '#faf5ec',
+                          fontVariantNumeric: 'tabular-nums',
+                          minWidth: hasChronoHours ? 104 : 92,
+                          textAlign: 'center'
+                        }}
+                      >
+                        {formatChronometerDigits(timerGoalSeconds)}
+                      </div>
+
+                      <button
+                        onClick={() => {
+                          audioManager.playButtonHum();
+                          setTimerGoalSeconds((cur) => {
+                            const curMin = Math.round(cur / 60);
+                            const step = curMin < 10 ? 1 : 5;
+                            return Math.min(180 * 60, (curMin + step) * 60);
+                          });
+                        }}
+                        title="Increase Time"
+                        style={{
+                          width: 28,
+                          height: 28,
+                          borderRadius: '50%',
+                          border: '1px solid rgba(255, 248, 240, 0.24)',
+                          background: 'rgba(255, 248, 240, 0.08)',
+                          color: '#faf5ec',
+                          fontSize: 16,
+                          fontWeight: 500,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          cursor: 'pointer',
+                          padding: 0,
+                          flexShrink: 0
+                        }}
+                      >
+                        +
+                      </button>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      {[10, 25, 45, 60].map((mins) => {
+                        const isChosen = Math.round(timerGoalSeconds / 60) === mins;
+                        return (
+                          <button
+                            key={mins}
+                            onClick={() => {
+                              audioManager.playButtonHum();
+                              setTimerGoalSeconds(mins * 60);
+                            }}
+                            style={{
+                              height: 25,
+                              padding: '0 8px',
+                              borderRadius: 999,
+                              border: isChosen
+                                ? '1px solid rgba(255, 248, 240, 0.72)'
+                                : '1px solid rgba(255, 248, 240, 0.16)',
+                              background: isChosen ? '#faf5ec' : 'rgba(255, 248, 240, 0.06)',
+                              color: isChosen ? '#181411' : '#cfc6ba',
+                              fontSize: 11,
+                              fontWeight: 600,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            {mins}m
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 2 }}>
+                      <button
+                        onClick={() => {
+                          audioManager.playPageTurn();
+                          audioManager.playDeepSoftWhoosh();
+                          setIsPickingTimerDuration(false);
+                          setTableStage('flying-to-shelf');
+                        }}
+                        title="Return Book to Shelf"
+                        style={{
+                          width: 36,
+                          height: 36,
+                          borderRadius: '50%',
+                          border: '1px solid rgba(255, 248, 240, 0.22)',
+                          background: 'rgba(255, 248, 240, 0.08)',
+                          color: '#e5ddd3',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          cursor: 'pointer',
+                          padding: 0
+                        }}
+                      >
+                        <svg
+                          width="14"
+                          height="14"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.2"
+                          strokeLinecap="round"
+                        >
+                          <line x1="18" y1="6" x2="6" y2="18" />
+                          <line x1="6" y1="6" x2="18" y2="18" />
+                        </svg>
+                      </button>
+
+                      <button
+                        onClick={() => {
+                          audioManager.playButtonHum();
+                          setElapsedSeconds(0);
+                          setIsPickingTimerDuration(false);
+                          setIsChronoRunning(true);
+                        }}
+                        title="Start Timer"
+                        style={{
+                          width: 40,
+                          height: 40,
+                          borderRadius: '50%',
+                          border: '1px solid rgba(255, 248, 240, 0.5)',
+                          background: '#faf5ec',
+                          color: '#181411',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          cursor: 'pointer',
+                          padding: 0
+                        }}
+                      >
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+                          <path d="M8 5.5v13l11-6.5-11-6.5z" />
+                        </svg>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
                     <div
                       style={{
-                        fontSize: isMobile ? 32 : 36,
+                        fontSize: hasChronoHours ? 33 : 44,
                         fontWeight: 500,
                         letterSpacing: '0.01em',
                         lineHeight: 1,
                         color: '#faf5ec',
                         fontVariantNumeric: 'tabular-nums',
-                        minWidth: isMobile ? 84 : 96,
-                        textAlign: 'center'
+                        marginTop: 10,
+                        marginBottom: 16
                       }}
                     >
-                      {formatChronometerDigits(timerGoalSeconds)}
+                      {formatChronometerDigits(displayChronoSeconds)}
                     </div>
 
-                    <button
-                      onClick={() => {
-                        audioManager.playButtonHum();
-                        setTimerGoalSeconds((cur) => {
-                          const curMin = Math.round(cur / 60);
-                          const step = curMin < 10 ? 1 : 5;
-                          return Math.min(180 * 60, (curMin + step) * 60);
-                        });
-                      }}
-                      title="Increase Time"
-                      style={{
-                        width: 30,
-                        height: 30,
-                        borderRadius: '50%',
-                        border: '1px solid rgba(255, 248, 240, 0.24)',
-                        background: 'rgba(255, 248, 240, 0.08)',
-                        color: '#faf5ec',
-                        fontSize: 17,
-                        fontWeight: 500,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        cursor: 'pointer',
-                        padding: 0
-                      }}
-                    >
-                      +
-                    </button>
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    {[10, 25, 45, 60].map((mins) => {
-                      const isChosen = Math.round(timerGoalSeconds / 60) === mins;
-                      return (
-                        <button
-                          key={mins}
-                          onClick={() => {
-                            audioManager.playButtonHum();
-                            setTimerGoalSeconds(mins * 60);
-                          }}
-                          style={{
-                            height: 25,
-                            padding: '0 8px',
-                            borderRadius: 999,
-                            border: isChosen
-                              ? '1px solid rgba(255, 248, 240, 0.72)'
-                              : '1px solid rgba(255, 248, 240, 0.16)',
-                            background: isChosen ? '#faf5ec' : 'rgba(255, 248, 240, 0.06)',
-                            color: isChosen ? '#181411' : '#cfc6ba',
-                            fontSize: 11,
-                            fontWeight: 600,
-                            cursor: 'pointer'
-                          }}
-                        >
-                          {mins}m
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 2 }}>
-                    <button
-                      onClick={() => {
-                        audioManager.playPageTurn();
-                        audioManager.playDeepSoftWhoosh();
-                        setIsPickingTimerDuration(false);
-                        setTableStage('flying-to-shelf');
-                      }}
-                      title="Return Book to Shelf"
-                      style={{
-                        width: 36,
-                        height: 36,
-                        borderRadius: '50%',
-                        border: '1px solid rgba(255, 248, 240, 0.22)',
-                        background: 'rgba(255, 248, 240, 0.08)',
-                        color: '#e5ddd3',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        cursor: 'pointer',
-                        padding: 0
-                      }}
-                    >
-                      <svg
-                        width="14"
-                        height="14"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2.2"
-                        strokeLinecap="round"
-                      >
-                        <line x1="18" y1="6" x2="6" y2="18" />
-                        <line x1="6" y1="6" x2="18" y2="18" />
-                      </svg>
-                    </button>
-
-                    <button
-                      onClick={() => {
-                        audioManager.playButtonHum();
-                        setElapsedSeconds(0);
-                        setIsPickingTimerDuration(false);
-                        setIsChronoRunning(true);
-                      }}
-                      title="Start Timer"
-                      style={{
-                        width: 40,
-                        height: 40,
-                        borderRadius: '50%',
-                        border: '1px solid rgba(255, 248, 240, 0.5)',
-                        background: '#faf5ec',
-                        color: '#181411',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        cursor: 'pointer',
-                        padding: 0
-                      }}
-                    >
-                      <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
-                        <path d="M8 5.5v13l11-6.5-11-6.5z" />
-                      </svg>
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <div
-                    style={{
-                      fontSize: isMobile ? 40 : 45,
-                      fontWeight: 500,
-                      letterSpacing: '0.01em',
-                      lineHeight: 1,
-                      color: '#faf5ec',
-                      fontVariantNumeric: 'tabular-nums',
-                      marginTop: 10,
-                      marginBottom: 16
-                    }}
-                  >
-                    {formatChronometerDigits(displayChronoSeconds)}
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                    <button
-                      onClick={() => {
-                        audioManager.playButtonHum();
-                        setIsChronoRunning((r) => !r);
-                      }}
-                      title={isChronoRunning ? 'Pause' : 'Resume'}
-                      style={{
-                        width: 38,
-                        height: 38,
-                        borderRadius: '50%',
-                        border: '1px solid rgba(255, 248, 240, 0.24)',
-                        background: isChronoRunning
-                          ? 'rgba(255, 248, 240, 0.09)'
-                          : 'rgba(255, 248, 240, 0.22)',
-                        color: '#faf5ec',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        cursor: 'pointer',
-                        padding: 0,
-                        transition: 'all 0.18s ease'
-                      }}
-                    >
-                      {isChronoRunning ? (
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-                          <rect x="6" y="5" width="4" height="14" rx="1.2" />
-                          <rect x="14" y="5" width="4" height="14" rx="1.2" />
-                        </svg>
-                      ) : (
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-                          <path d="M7 5.5v13l11-6.5-11-6.5z" />
-                        </svg>
-                      )}
-                    </button>
-
-                    {chronoMode === 'timer' && !isChronoRunning && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                       <button
                         onClick={() => {
                           audioManager.playButtonHum();
-                          setIsPickingTimerDuration(true);
+                          setIsChronoRunning((r) => !r);
                         }}
-                        title="Change Reading Duration"
+                        title={isChronoRunning ? 'Pause' : 'Resume'}
+                        style={{
+                          width: 38,
+                          height: 38,
+                          borderRadius: '50%',
+                          border: '1px solid rgba(255, 248, 240, 0.24)',
+                          background: isChronoRunning
+                            ? 'rgba(255, 248, 240, 0.09)'
+                            : 'rgba(255, 248, 240, 0.22)',
+                          color: '#faf5ec',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          cursor: 'pointer',
+                          padding: 0,
+                          transition: 'all 0.18s ease'
+                        }}
+                      >
+                        {isChronoRunning ? (
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                            <rect x="6" y="5" width="4" height="14" rx="1.2" />
+                            <rect x="14" y="5" width="4" height="14" rx="1.2" />
+                          </svg>
+                        ) : (
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                            <path d="M7 5.5v13l11-6.5-11-6.5z" />
+                          </svg>
+                        )}
+                      </button>
+
+                      {chronoMode === 'timer' && !isChronoRunning && (
+                        <button
+                          onClick={() => {
+                            audioManager.playButtonHum();
+                            setIsPickingTimerDuration(true);
+                          }}
+                          title="Change Reading Duration"
+                          style={{
+                            width: 38,
+                            height: 38,
+                            borderRadius: '50%',
+                            border: '1px solid rgba(255, 248, 240, 0.24)',
+                            background: 'rgba(255, 248, 240, 0.09)',
+                            color: '#faf5ec',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            cursor: 'pointer',
+                            padding: 0
+                          }}
+                        >
+                          <svg
+                            width="15"
+                            height="15"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2.1"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          >
+                            <circle cx="12" cy="12" r="9" />
+                            <polyline points="12 7 12 12 15 14" />
+                          </svg>
+                        </button>
+                      )}
+
+                      <button
+                        onClick={() => {
+                          audioManager.playButtonHum();
+                          setIsChronoRunning(false);
+                          setTableStage('confirm-stop');
+                        }}
+                        title="Stop"
                         style={{
                           width: 38,
                           height: 38,
@@ -2943,147 +3022,479 @@ function MainShelfApp() {
                           alignItems: 'center',
                           justifyContent: 'center',
                           cursor: 'pointer',
-                          padding: 0
+                          padding: 0,
+                          transition: 'all 0.18s ease'
                         }}
                       >
-                        <svg
-                          width="15"
-                          height="15"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2.1"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        >
-                          <circle cx="12" cy="12" r="9" />
-                          <polyline points="12 7 12 12 15 14" />
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
+                          <rect x="5" y="5" width="14" height="14" rx="2.4" />
                         </svg>
                       </button>
-                    )}
+                    </div>
+                  </>
+                )
+              ) : (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    padding: '0 22px',
+                    textAlign: 'center',
+                    gap: 14
+                  }}
+                >
+                  <div
+                    style={{
+                      fontSize: 13.5,
+                      fontWeight: 600,
+                      color: '#faf5ec',
+                      lineHeight: 1.3
+                    }}
+                  >
+                    Stopped reading?
+                  </div>
 
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
                     <button
                       onClick={() => {
                         audioManager.playButtonHum();
-                        setIsChronoRunning(false);
-                        setTableStage('confirm-stop');
+                        setTableStage('reading-active');
+                        setIsChronoRunning(true);
                       }}
-                      title="Stop"
+                      title="Keep Reading"
                       style={{
-                        width: 38,
-                        height: 38,
+                        width: 40,
+                        height: 40,
                         borderRadius: '50%',
                         border: '1px solid rgba(255, 248, 240, 0.24)',
-                        background: 'rgba(255, 248, 240, 0.09)',
-                        color: '#faf5ec',
+                        background: 'rgba(255, 248, 240, 0.08)',
+                        color: '#e5ddd3',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
                         cursor: 'pointer',
-                        padding: 0,
-                        transition: 'all 0.18s ease'
+                        padding: 0
                       }}
                     >
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
-                        <rect x="5" y="5" width="14" height="14" rx="2.4" />
+                      <svg
+                        width="16"
+                        height="16"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <line x1="18" y1="6" x2="6" y2="18" />
+                        <line x1="6" y1="6" x2="18" y2="18" />
+                      </svg>
+                    </button>
+
+                    <button
+                      onClick={handleConfirmFinishReading}
+                      title="Yes, Save & Return Book"
+                      style={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: '50%',
+                        border: '1px solid rgba(255, 248, 240, 0.45)',
+                        background: '#faf5ec',
+                        color: '#181411',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                        padding: 0
+                      }}
+                    >
+                      <svg
+                        width="17"
+                        height="17"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <polyline points="20 6 9 17 4 12" />
                       </svg>
                     </button>
                   </div>
-                </>
-              )
-            ) : (
+                </div>
+              )}
+            </div>
+
+            {/* PHONE ERGONOMIC BOTTOM CONTROLS (Interactive buttons positioned cleanly below the open book!) */}
+            {isMobile && (
               <div
                 style={{
+                  position: 'absolute',
+                  bottom: 'calc(env(safe-area-inset-bottom, 16px) + 18px)',
+                  left: '50%',
+                  transform: 'translateX(-50%)',
                   display: 'flex',
                   flexDirection: 'column',
                   alignItems: 'center',
-                  padding: '0 22px',
-                  textAlign: 'center',
-                  gap: 14
+                  gap: 12,
+                  zIndex: 96,
+                  width: 'calc(100vw - 28px)',
+                  maxWidth: 360,
+                  userSelect: 'none'
                 }}
               >
-                <div
-                  style={{
-                    fontSize: 13.5,
-                    fontWeight: 600,
-                    color: '#faf5ec',
-                    lineHeight: 1.3
-                  }}
-                >
-                  Stopped reading?
-                </div>
+                {tableStage === 'reading-active' ? (
+                  chronoMode === 'timer' && isPickingTimerDuration ? (
+                    <>
+                      {/* Duration Preset & Step Pill Bar Below Book */}
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 6,
+                          padding: '6px 8px',
+                          borderRadius: 999,
+                          background: uiPillBg,
+                          backdropFilter: 'blur(28px) saturate(190%)',
+                          WebkitBackdropFilter: 'blur(28px) saturate(190%)',
+                          border: uiPillBorder,
+                          boxShadow: uiPillShadow,
+                          width: '100%',
+                          boxSizing: 'border-box'
+                        }}
+                      >
+                        <button
+                          onClick={() => {
+                            audioManager.playButtonHum();
+                            setTimerGoalSeconds((cur) => {
+                              const curMin = Math.round(cur / 60);
+                              const step = curMin <= 10 ? 1 : 5;
+                              return Math.max(60, (curMin - step) * 60);
+                            });
+                          }}
+                          title="Decrease Time"
+                          style={{
+                            width: 36,
+                            height: 36,
+                            borderRadius: '50%',
+                            border: '1px solid rgba(255, 248, 240, 0.22)',
+                            background: 'rgba(255, 248, 240, 0.09)',
+                            color: '#faf5ec',
+                            fontSize: 19,
+                            fontWeight: 500,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            cursor: 'pointer',
+                            padding: 0,
+                            flexShrink: 0
+                          }}
+                        >
+                          −
+                        </button>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-                  <button
-                    onClick={() => {
-                      audioManager.playButtonHum();
-                      setTableStage('reading-active');
-                      setIsChronoRunning(true);
-                    }}
-                    title="Keep Reading"
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 5,
+                            flex: 1
+                          }}
+                        >
+                          {[10, 25, 45, 60].map((mins) => {
+                            const isChosen = Math.round(timerGoalSeconds / 60) === mins;
+                            return (
+                              <button
+                                key={mins}
+                                onClick={() => {
+                                  audioManager.playButtonHum();
+                                  setTimerGoalSeconds(mins * 60);
+                                }}
+                                style={{
+                                  height: 32,
+                                  padding: '0 10px',
+                                  borderRadius: 999,
+                                  border: isChosen
+                                    ? '1px solid rgba(255, 248, 240, 0.78)'
+                                    : '1px solid rgba(255, 248, 240, 0.16)',
+                                  background: isChosen ? '#faf5ec' : 'rgba(255, 248, 240, 0.06)',
+                                  color: isChosen ? '#181411' : '#dcd3c7',
+                                  fontSize: 12,
+                                  fontWeight: 600,
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                {mins}m
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <button
+                          onClick={() => {
+                            audioManager.playButtonHum();
+                            setTimerGoalSeconds((cur) => {
+                              const curMin = Math.round(cur / 60);
+                              const step = curMin < 10 ? 1 : 5;
+                              return Math.min(180 * 60, (curMin + step) * 60);
+                            });
+                          }}
+                          title="Increase Time"
+                          style={{
+                            width: 36,
+                            height: 36,
+                            borderRadius: '50%',
+                            border: '1px solid rgba(255, 248, 240, 0.22)',
+                            background: 'rgba(255, 248, 240, 0.09)',
+                            color: '#faf5ec',
+                            fontSize: 19,
+                            fontWeight: 500,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            cursor: 'pointer',
+                            padding: 0,
+                            flexShrink: 0
+                          }}
+                        >
+                          +
+                        </button>
+                      </div>
+
+                      {/* Primary Cancel & Play Buttons Below Book */}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 18 }}>
+                        <button
+                          onClick={() => {
+                            audioManager.playPageTurn();
+                            audioManager.playDeepSoftWhoosh();
+                            setIsPickingTimerDuration(false);
+                            setTableStage('flying-to-shelf');
+                          }}
+                          title="Return Book to Shelf"
+                          style={{
+                            ...glossyRoundBtnStyle,
+                            width: 50,
+                            height: 50
+                          }}
+                        >
+                          <svg
+                            width="17"
+                            height="17"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2.2"
+                            strokeLinecap="round"
+                          >
+                            <line x1="18" y1="6" x2="6" y2="18" />
+                            <line x1="6" y1="6" x2="18" y2="18" />
+                          </svg>
+                        </button>
+
+                        <button
+                          onClick={() => {
+                            audioManager.playButtonHum();
+                            setElapsedSeconds(0);
+                            setIsPickingTimerDuration(false);
+                            setIsChronoRunning(true);
+                          }}
+                          title="Start Timer"
+                          style={{
+                            ...glossyRoundBtnStyle,
+                            width: 54,
+                            height: 54,
+                            background: '#faf5ec',
+                            color: '#181411',
+                            border: '1px solid rgba(255, 248, 240, 0.72)'
+                          }}
+                        >
+                          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+                            <path d="M8 5.5v13l11-6.5-11-6.5z" />
+                          </svg>
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    /* Active / Paused Timer or Stopwatch Controls Below Book */
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 18 }}>
+                      <button
+                        onClick={() => {
+                          audioManager.playButtonHum();
+                          setIsChronoRunning((r) => !r);
+                        }}
+                        title={isChronoRunning ? 'Pause' : 'Resume'}
+                        style={{
+                          ...glossyRoundBtnStyle,
+                          width: 52,
+                          height: 52,
+                          background: isChronoRunning ? uiPillBg : '#faf5ec',
+                          color: isChronoRunning ? '#faf5ec' : '#181411'
+                        }}
+                      >
+                        {isChronoRunning ? (
+                          <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
+                            <rect x="6" y="5" width="4" height="14" rx="1.2" />
+                            <rect x="14" y="5" width="4" height="14" rx="1.2" />
+                          </svg>
+                        ) : (
+                          <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
+                            <path d="M8 5.5v13l11-6.5-11-6.5z" />
+                          </svg>
+                        )}
+                      </button>
+
+                      {chronoMode === 'timer' && !isChronoRunning && (
+                        <button
+                          onClick={() => {
+                            audioManager.playButtonHum();
+                            setIsPickingTimerDuration(true);
+                          }}
+                          title="Change Reading Duration"
+                          style={{
+                            ...glossyRoundBtnStyle,
+                            width: 52,
+                            height: 52
+                          }}
+                        >
+                          <svg
+                            width="19"
+                            height="19"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2.1"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          >
+                            <circle cx="12" cy="12" r="9" />
+                            <polyline points="12 7 12 12 15 14" />
+                          </svg>
+                        </button>
+                      )}
+
+                      <button
+                        onClick={() => {
+                          audioManager.playButtonHum();
+                          setIsChronoRunning(false);
+                          setTableStage('confirm-stop');
+                        }}
+                        title="Stop Reading"
+                        style={{
+                          ...glossyRoundBtnStyle,
+                          width: 52,
+                          height: 52
+                        }}
+                      >
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+                          <rect x="5" y="5" width="14" height="14" rx="2.4" />
+                        </svg>
+                      </button>
+                    </div>
+                  )
+                ) : (
+                  /* Stop Confirmation Prompt Below Book */
+                  <div
                     style={{
-                      width: 40,
-                      height: 40,
-                      borderRadius: '50%',
-                      border: '1px solid rgba(255, 248, 240, 0.24)',
-                      background: 'rgba(255, 248, 240, 0.08)',
-                      color: '#e5ddd3',
                       display: 'flex',
                       alignItems: 'center',
-                      justifyContent: 'center',
-                      cursor: 'pointer',
-                      padding: 0
+                      justifyContent: 'space-between',
+                      gap: 16,
+                      padding: '8px 10px 8px 18px',
+                      borderRadius: 999,
+                      background: uiPillBg,
+                      backdropFilter: 'blur(30px) saturate(200%)',
+                      WebkitBackdropFilter: 'blur(30px) saturate(200%)',
+                      border: uiPillBorder,
+                      boxShadow: uiPillShadow
                     }}
                   >
-                    <svg
-                      width="16"
-                      height="16"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2.2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
+                    <span
+                      style={{
+                        fontSize: 13.5,
+                        fontWeight: 600,
+                        color: '#faf5ec',
+                        whiteSpace: 'nowrap'
+                      }}
                     >
-                      <line x1="18" y1="6" x2="6" y2="18" />
-                      <line x1="6" y1="6" x2="18" y2="18" />
-                    </svg>
-                  </button>
+                      Stopped reading?
+                    </span>
 
-                  <button
-                    onClick={handleConfirmFinishReading}
-                    title="Yes, Save & Return Book"
-                    style={{
-                      width: 40,
-                      height: 40,
-                      borderRadius: '50%',
-                      border: '1px solid rgba(255, 248, 240, 0.45)',
-                      background: '#faf5ec',
-                      color: '#181411',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      cursor: 'pointer',
-                      padding: 0
-                    }}
-                  >
-                    <svg
-                      width="17"
-                      height="17"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2.5"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <polyline points="20 6 9 17 4 12" />
-                    </svg>
-                  </button>
-                </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <button
+                        onClick={() => {
+                          audioManager.playButtonHum();
+                          setTableStage('reading-active');
+                          setIsChronoRunning(true);
+                        }}
+                        title="Keep Reading"
+                        style={{
+                          width: 42,
+                          height: 42,
+                          borderRadius: '50%',
+                          border: '1px solid rgba(255, 248, 240, 0.22)',
+                          background: 'rgba(255, 248, 240, 0.09)',
+                          color: '#e5ddd3',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          cursor: 'pointer',
+                          padding: 0
+                        }}
+                      >
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.2"
+                          strokeLinecap="round"
+                        >
+                          <line x1="18" y1="6" x2="6" y2="18" />
+                          <line x1="6" y1="6" x2="18" y2="18" />
+                        </svg>
+                      </button>
+
+                      <button
+                        onClick={handleConfirmFinishReading}
+                        title="Yes, Save & Return Book"
+                        style={{
+                          width: 42,
+                          height: 42,
+                          borderRadius: '50%',
+                          border: '1px solid rgba(255, 248, 240, 0.65)',
+                          background: '#faf5ec',
+                          color: '#181411',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          cursor: 'pointer',
+                          padding: 0
+                        }}
+                      >
+                        <svg
+                          width="17"
+                          height="17"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          <polyline points="20 6 9 17 4 12" />
+                        </svg>
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
-          </div>
+          </>
         )}
 
       {/* RESTORED GLOSSY TRANSPARENT MAIN-PAGE BOTTOM LEFT (MOON/SUN) & BOTTOM RIGHT (GEAR) BUTTONS */}
@@ -3522,6 +3933,7 @@ function MainShelfApp() {
                   isMobile={isMobile}
                   hasSelection={selectedId !== null}
                   keepShelfVisibleOnSelect={true}
+                  livePosesRef={liveBookPosesRef}
                   placementMode={placementMode}
                   ghostNormPos={ghostNormPos}
                   pointerPos={pointerPos}
@@ -3561,7 +3973,7 @@ function MainShelfApp() {
               enabled={!selectedId && !isDeletingBook && !isHoldingPlacingBook && !isIdle}
               maxPolarAngle={Math.PI / 2 - 0.03}
               minDistance={3.5}
-              maxDistance={24}
+              maxDistance={38}
               onStart={() => {
                 isUserInteracting.current = true;
               }}
