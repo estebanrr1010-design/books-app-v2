@@ -201,12 +201,23 @@ let cachedWoodAssets: {
   woodMap: THREE.CanvasTexture;
   woodBump: THREE.CanvasTexture;
   woodRoughness: THREE.CanvasTexture;
+  sideWoodMap: THREE.CanvasTexture;
+  sideWoodBump: THREE.CanvasTexture;
+  sideWoodRoughness: THREE.CanvasTexture;
   backMap: THREE.CanvasTexture;
   backBump: THREE.CanvasTexture;
+  bayAoShadowMap: THREE.CanvasTexture;
 } | null = null;
 
 export function getSharedWoodAssets() {
   if (cachedWoodAssets) return cachedWoodAssets;
+
+  // Deterministic PRNG so cabinetmaker wood figure is consistent and seamless across horizontal tiling
+  let seed = 9187;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
 
   const width = 1024;
   const height = 1024;
@@ -225,79 +236,154 @@ export function getSharedWoodAssets() {
   roughCanvas.height = height;
   const rCtx = roughCanvas.getContext('2d')!;
 
-  const baseGrad = ctx.createLinearGradient(0, 0, width, 0);
-  baseGrad.addColorStop(0, '#dcc6ac');
-  baseGrad.addColorStop(0.24, '#cfb597');
-  baseGrad.addColorStop(0.52, '#e2ceb5');
-  baseGrad.addColorStop(0.78, '#c8ad8e');
-  baseGrad.addColorStop(1, '#d9c2a7');
+  // Longitudinal HORIZONTAL timber grain (U-axis along the 13.2-unit shelf boards & bullnose moulding!)
+  const baseGrad = ctx.createLinearGradient(0, 0, 0, height);
+  baseGrad.addColorStop(0, '#dac3a7');
+  baseGrad.addColorStop(0.19, '#ccb192');
+  baseGrad.addColorStop(0.41, '#e2cdb3');
+  baseGrad.addColorStop(0.64, '#c7ab8b');
+  baseGrad.addColorStop(0.83, '#dbc4a8');
+  baseGrad.addColorStop(1, '#dac3a7');
   ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, width, height);
 
   bCtx.fillStyle = '#808080';
   bCtx.fillRect(0, 0, width, height);
 
-  // Satin hand-rubbed wood finish roughness base
-  rCtx.fillStyle = '#707070';
+  // Satin hand-rubbed lacquer finish base
+  rCtx.fillStyle = '#6c6c6c';
   rCtx.fillRect(0, 0, width, height);
 
-  // Subtle warm heartwood cathedral bands for natural cabinet timber depth
-  for (let band = 0; band < 7; band++) {
-    const bx = (band + 0.5) * (width / 7) + (Math.random() - 0.5) * 45;
-    const bw = 55 + Math.random() * 65;
-    const g = ctx.createLinearGradient(bx - bw, 0, bx + bw, 0);
-    g.addColorStop(0, 'rgba(92, 62, 36, 0)');
-    g.addColorStop(0.5, 'rgba(92, 62, 36, 0.11)');
-    g.addColorStop(1, 'rgba(92, 62, 36, 0)');
+  // Seamless sinusoidal heartwood cathedral bands running horizontally along the shelf plank
+  for (let band = 0; band < 9; band++) {
+    const by = (band + 0.5) * (height / 9) + (rand() - 0.5) * 38;
+    const bh = 38 + rand() * 56;
+    const g = ctx.createLinearGradient(0, by - bh, 0, by + bh);
+    g.addColorStop(0, 'rgba(78, 48, 24, 0)');
+    g.addColorStop(0.5, `rgba(78, 48, 24, ${(0.09 + rand() * 0.08).toFixed(3)})`);
+    g.addColorStop(1, 'rgba(78, 48, 24, 0)');
     ctx.fillStyle = g;
-    ctx.fillRect(bx - bw, 0, bw * 2, height);
+    ctx.fillRect(0, by - bh, width, bh * 2);
   }
 
-  for (let i = 0; i < 960; i++) {
-    const x = Math.random() * width;
-    const lineWidth = Math.random() * 2.4 + 0.45;
-    const alpha = Math.random() * 0.28 + 0.06;
-    const isDarkLine = Math.random() > 0.34;
+  // Seamless periodic horizontal wood fibers (start Y === end Y so RepeatWrapping has ZERO visible seam!)
+  for (let i = 0; i < 1500; i++) {
+    const y0 = rand() * height;
+    const amp1 = (rand() - 0.5) * 18;
+    const amp2 = (rand() - 0.5) * 10;
+    const freq = (1 + Math.floor(rand() * 3)) * Math.PI * 2;
+    const phase = rand() * Math.PI * 2;
+    const lineWidth = rand() * 1.85 + 0.4;
+    const alpha = rand() * 0.24 + 0.05;
+    const isDarkLine = rand() > 0.30;
+
+    const traceGrain = (target: CanvasRenderingContext2D) => {
+      target.beginPath();
+      for (let step = 0; step <= 16; step++) {
+        const u = step / 16;
+        const px = u * width;
+        const py =
+          y0 +
+          Math.sin(u * freq + phase) * amp1 +
+          Math.sin(u * freq * 2 + phase * 1.7) * amp2 -
+          (Math.sin(phase) * amp1 + Math.sin(phase * 1.7) * amp2);
+        if (step === 0) target.moveTo(px, py);
+        else target.lineTo(px, py);
+      }
+    };
 
     ctx.strokeStyle = isDarkLine
-      ? `rgba(82, 56, 34, ${alpha * 0.78})`
-      : `rgba(255, 248, 236, ${alpha * 0.52})`;
+      ? `rgba(72, 46, 26, ${(alpha * 0.85).toFixed(3)})`
+      : `rgba(255, 248, 236, ${(alpha * 0.46).toFixed(3)})`;
     ctx.lineWidth = lineWidth;
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-
-    const wave = (Math.random() - 0.5) * 22;
-    ctx.bezierCurveTo(x + wave, height * 0.33, x - wave, height * 0.66, x + (Math.random() - 0.5) * 12, height);
+    traceGrain(ctx);
     ctx.stroke();
 
-    bCtx.strokeStyle = isDarkLine ? `rgba(22, 22, 22, ${alpha * 2.2})` : `rgba(220, 220, 220, ${alpha * 1.3})`;
+    bCtx.strokeStyle = isDarkLine
+      ? `rgba(24, 24, 24, ${(alpha * 1.9).toFixed(3)})`
+      : `rgba(218, 218, 218, ${(alpha * 1.15).toFixed(3)})`;
     bCtx.lineWidth = lineWidth;
+    traceGrain(bCtx);
     bCtx.stroke();
 
-    rCtx.strokeStyle = isDarkLine ? `rgba(188, 188, 188, ${alpha * 1.6})` : `rgba(92, 92, 92, ${alpha})`;
+    rCtx.strokeStyle = isDarkLine
+      ? `rgba(182, 182, 182, ${(alpha * 1.45).toFixed(3)})`
+      : `rgba(88, 88, 88, ${alpha.toFixed(3)})`;
     rCtx.lineWidth = lineWidth;
+    traceGrain(rCtx);
     rCtx.stroke();
+  }
+
+  // Fine hardwood open micro-pores (walnut/oak vessel flecks) for close-up Retina realism
+  for (let p = 0; p < 3400; p++) {
+    const px = rand() * width;
+    const py = rand() * height;
+    const plen = 4 + rand() * 14;
+    const pAlpha = 0.12 + rand() * 0.18;
+    ctx.fillStyle = `rgba(54, 34, 18, ${pAlpha.toFixed(3)})`;
+    ctx.fillRect(px, py, plen, 1.1);
+    bCtx.fillStyle = `rgba(18, 18, 18, ${(pAlpha * 1.8).toFixed(3)})`;
+    bCtx.fillRect(px, py, plen, 1.2);
+    rCtx.fillStyle = `rgba(205, 205, 205, ${(pAlpha * 1.4).toFixed(3)})`;
+    rCtx.fillRect(px, py, plen, 1.2);
   }
 
   const woodMap = new THREE.CanvasTexture(colorCanvas);
   woodMap.wrapS = THREE.RepeatWrapping;
   woodMap.wrapT = THREE.RepeatWrapping;
+  woodMap.repeat.set(3, 1);
   woodMap.colorSpace = THREE.SRGBColorSpace;
+  woodMap.anisotropy = 16;
 
   const woodBump = new THREE.CanvasTexture(bumpCanvas);
   woodBump.wrapS = THREE.RepeatWrapping;
   woodBump.wrapT = THREE.RepeatWrapping;
+  woodBump.repeat.set(3, 1);
+  woodBump.anisotropy = 8;
 
   const woodRoughness = new THREE.CanvasTexture(roughCanvas);
   woodRoughness.wrapS = THREE.RepeatWrapping;
   woodRoughness.wrapT = THREE.RepeatWrapping;
+  woodRoughness.repeat.set(3, 1);
+  woodRoughness.anisotropy = 8;
 
-  // Backpanel beadboard planks
+  // 90°-rotated vertical-grain clone for upright side walls so cabinet joinery follows real wood grain direction!
+  const makeRotatedCanvas = (src: HTMLCanvasElement) => {
+    const c = document.createElement('canvas');
+    c.width = width;
+    c.height = height;
+    const g = c.getContext('2d')!;
+    g.translate(width / 2, height / 2);
+    g.rotate(Math.PI / 2);
+    g.drawImage(src, -width / 2, -height / 2);
+    return c;
+  };
+
+  const sideWoodMap = new THREE.CanvasTexture(makeRotatedCanvas(colorCanvas));
+  sideWoodMap.wrapS = THREE.RepeatWrapping;
+  sideWoodMap.wrapT = THREE.RepeatWrapping;
+  sideWoodMap.repeat.set(1, 2);
+  sideWoodMap.colorSpace = THREE.SRGBColorSpace;
+  sideWoodMap.anisotropy = 16;
+
+  const sideWoodBump = new THREE.CanvasTexture(makeRotatedCanvas(bumpCanvas));
+  sideWoodBump.wrapS = THREE.RepeatWrapping;
+  sideWoodBump.wrapT = THREE.RepeatWrapping;
+  sideWoodBump.repeat.set(1, 2);
+  sideWoodBump.anisotropy = 8;
+
+  const sideWoodRoughness = new THREE.CanvasTexture(makeRotatedCanvas(roughCanvas));
+  sideWoodRoughness.wrapS = THREE.RepeatWrapping;
+  sideWoodRoughness.wrapT = THREE.RepeatWrapping;
+  sideWoodRoughness.repeat.set(1, 2);
+  sideWoodRoughness.anisotropy = 8;
+
+  // Rich tongue-and-groove vertical walnut/oak backpanel with plank tonal variation & bevel grooves
   const backColor = document.createElement('canvas');
   backColor.width = width;
   backColor.height = height;
   const bcCtx = backColor.getContext('2d')!;
-  bcCtx.fillStyle = '#d8c5ae';
+  bcCtx.fillStyle = '#d5c0a6';
   bcCtx.fillRect(0, 0, width, height);
 
   const backBumpCv = document.createElement('canvas');
@@ -307,38 +393,124 @@ export function getSharedWoodAssets() {
   bbCtx.fillStyle = '#808080';
   bbCtx.fillRect(0, 0, width, height);
 
-  const plankW = 72;
-  for (let x = 0; x < width; x += plankW) {
-    bcCtx.fillStyle = 'rgba(84, 62, 42, 0.48)';
-    bcCtx.fillRect(x, 0, 2.2, height);
-    bcCtx.fillStyle = 'rgba(255, 252, 245, 0.42)';
-    bcCtx.fillRect(x + 2.2, 0, 1.3, height);
+  const plankCount = 16;
+  const plankW = width / plankCount;
+  for (let idx = 0; idx < plankCount; idx++) {
+    const x = idx * plankW;
+    const tone = ((idx * 5) % 7) - 3;
+    bcCtx.fillStyle = `rgb(${213 + tone * 3}, ${192 + tone * 3}, ${166 + tone * 2})`;
+    bcCtx.fillRect(x, 0, plankW, height);
 
-    bbCtx.fillStyle = '#0c0c0c';
-    bbCtx.fillRect(x, 0, 2.2, height);
-    bbCtx.fillStyle = '#c2c2c2';
-    bbCtx.fillRect(x + 2.2, 0, 1.3, height);
+    // Subtle shaded bevel across each tongue-and-groove slat
+    const slatGrad = bcCtx.createLinearGradient(x, 0, x + plankW, 0);
+    slatGrad.addColorStop(0, 'rgba(38, 24, 12, 0.22)');
+    slatGrad.addColorStop(0.08, 'rgba(255, 248, 236, 0.12)');
+    slatGrad.addColorStop(0.5, 'rgba(0, 0, 0, 0)');
+    slatGrad.addColorStop(0.93, 'rgba(38, 24, 12, 0.08)');
+    slatGrad.addColorStop(1, 'rgba(28, 18, 8, 0.34)');
+    bcCtx.fillStyle = slatGrad;
+    bcCtx.fillRect(x, 0, plankW, height);
+
+    // Crisp V-joint shadow & specular chamfer highlight
+    bcCtx.fillStyle = 'rgba(46, 30, 16, 0.68)';
+    bcCtx.fillRect(x, 0, 2.6, height);
+    bcCtx.fillStyle = 'rgba(255, 250, 240, 0.32)';
+    bcCtx.fillRect(x + 2.6, 0, 1.5, height);
+
+    bbCtx.fillStyle = '#0a0a0a';
+    bbCtx.fillRect(x, 0, 2.8, height);
+    bbCtx.fillStyle = '#cfcfcf';
+    bbCtx.fillRect(x + 2.8, 0, 1.6, height);
   }
-  for (let i = 0; i < 360; i++) {
-    const x = Math.random() * width;
-    bcCtx.strokeStyle = `rgba(102, 78, 54, ${Math.random() * 0.1 + 0.02})`;
-    bcCtx.lineWidth = 1;
+
+  // Vertical wood grain fibers & pores across backpanel planks
+  for (let i = 0; i < 950; i++) {
+    const x = rand() * width;
+    const alpha = rand() * 0.16 + 0.03;
+    const dark = rand() > 0.32;
+    bcCtx.strokeStyle = dark
+      ? `rgba(76, 52, 30, ${alpha.toFixed(3)})`
+      : `rgba(255, 248, 236, ${(alpha * 0.45).toFixed(3)})`;
+    bcCtx.lineWidth = rand() * 1.4 + 0.4;
     bcCtx.beginPath();
     bcCtx.moveTo(x, 0);
-    bcCtx.lineTo(x + (Math.random() - 0.5) * 6, height);
+    const wave = (rand() - 0.5) * 8;
+    bcCtx.bezierCurveTo(x + wave, height * 0.33, x - wave, height * 0.66, x, height);
     bcCtx.stroke();
+
+    bbCtx.strokeStyle = dark
+      ? `rgba(34, 34, 34, ${(alpha * 1.5).toFixed(3)})`
+      : `rgba(205, 205, 205, ${alpha.toFixed(3)})`;
+    bbCtx.lineWidth = 1.0;
+    bbCtx.stroke();
   }
 
   const backMap = new THREE.CanvasTexture(backColor);
   backMap.wrapS = THREE.RepeatWrapping;
   backMap.wrapT = THREE.RepeatWrapping;
+  backMap.repeat.set(2, 2);
   backMap.colorSpace = THREE.SRGBColorSpace;
+  backMap.anisotropy = 16;
 
   const backBump = new THREE.CanvasTexture(backBumpCv);
   backBump.wrapS = THREE.RepeatWrapping;
   backBump.wrapT = THREE.RepeatWrapping;
+  backBump.repeat.set(2, 2);
+  backBump.anisotropy = 8;
 
-  cachedWoodAssets = { woodMap, woodBump, woodRoughness, backMap, backBump };
+  // Soft recessed-bay Ambient Occlusion shadow gradient (darkens under-shelf ceiling, side corners & back crease)
+  const aoCv = document.createElement('canvas');
+  aoCv.width = 512;
+  aoCv.height = 512;
+  const aoCtx = aoCv.getContext('2d')!;
+  aoCtx.clearRect(0, 0, 512, 512);
+
+  // Under-shelf top shadow gradient
+  const topAo = aoCtx.createLinearGradient(0, 0, 0, 260);
+  topAo.addColorStop(0, 'rgba(8, 5, 3, 0.72)');
+  topAo.addColorStop(0.28, 'rgba(10, 6, 4, 0.34)');
+  topAo.addColorStop(0.68, 'rgba(10, 6, 4, 0.08)');
+  topAo.addColorStop(1, 'rgba(10, 6, 4, 0)');
+  aoCtx.fillStyle = topAo;
+  aoCtx.fillRect(0, 0, 512, 260);
+
+  // Shelf-floor bottom crease AO
+  const botAo = aoCtx.createLinearGradient(0, 512, 0, 410);
+  botAo.addColorStop(0, 'rgba(8, 5, 3, 0.48)');
+  botAo.addColorStop(0.45, 'rgba(10, 6, 4, 0.14)');
+  botAo.addColorStop(1, 'rgba(10, 6, 4, 0)');
+  aoCtx.fillStyle = botAo;
+  aoCtx.fillRect(0, 410, 512, 102);
+
+  // Left & right side-wall corner AO
+  const leftAo = aoCtx.createLinearGradient(0, 0, 96, 0);
+  leftAo.addColorStop(0, 'rgba(8, 5, 3, 0.50)');
+  leftAo.addColorStop(0.5, 'rgba(8, 5, 3, 0.14)');
+  leftAo.addColorStop(1, 'rgba(8, 5, 3, 0)');
+  aoCtx.fillStyle = leftAo;
+  aoCtx.fillRect(0, 0, 96, 512);
+
+  const rightAo = aoCtx.createLinearGradient(512, 0, 416, 0);
+  rightAo.addColorStop(0, 'rgba(8, 5, 3, 0.50)');
+  rightAo.addColorStop(0.5, 'rgba(8, 5, 3, 0.14)');
+  rightAo.addColorStop(1, 'rgba(8, 5, 3, 0)');
+  aoCtx.fillStyle = rightAo;
+  aoCtx.fillRect(416, 0, 96, 512);
+
+  const bayAoShadowMap = new THREE.CanvasTexture(aoCv);
+  bayAoShadowMap.colorSpace = THREE.SRGBColorSpace;
+
+  cachedWoodAssets = {
+    woodMap,
+    woodBump,
+    woodRoughness,
+    sideWoodMap,
+    sideWoodBump,
+    sideWoodRoughness,
+    backMap,
+    backBump,
+    bayAoShadowMap
+  };
   return cachedWoodAssets;
 }
 
@@ -826,8 +998,8 @@ export function createPublisherSpinePBR(
   metalnessMap: THREE.CanvasTexture;
   bumpMap: THREE.CanvasTexture;
 } {
-  const w = Math.max(144, Math.min(360, Math.round(thickness * 500)));
-  const h = 1024;
+  const w = Math.max(220, Math.min(480, Math.round(thickness * 700)));
+  const h = 1536;
 
   const canvas = document.createElement('canvas');
   canvas.width = w;
@@ -874,21 +1046,21 @@ export function createPublisherSpinePBR(
 
   // Raised bookbinder spine hubs / ribs on hardcovers
   if (isHardcover) {
-    const ribPositions = [92, 230, h - 230, h - 92];
+    const ribPositions = [138, 345, h - 345, h - 138];
     ribPositions.forEach((ry) => {
-      const ribGrad = ctx.createLinearGradient(0, ry - 7, 0, ry + 7);
+      const ribGrad = ctx.createLinearGradient(0, ry - 10, 0, ry + 10);
       ribGrad.addColorStop(0, 'rgba(255,255,255,0.16)');
       ribGrad.addColorStop(0.45, 'rgba(255,255,255,0.05)');
       ribGrad.addColorStop(1, 'rgba(0,0,0,0.34)');
       ctx.fillStyle = ribGrad;
-      ctx.fillRect(4, ry - 6, w - 8, 12);
+      ctx.fillRect(6, ry - 9, w - 12, 18);
 
-      const bumpRib = bCtx.createLinearGradient(0, ry - 7, 0, ry + 7);
+      const bumpRib = bCtx.createLinearGradient(0, ry - 10, 0, ry + 10);
       bumpRib.addColorStop(0, '#808080');
       bumpRib.addColorStop(0.5, '#e8e8e8');
       bumpRib.addColorStop(1, '#585858');
       bCtx.fillStyle = bumpRib;
-      bCtx.fillRect(4, ry - 6, w - 8, 12);
+      bCtx.fillRect(6, ry - 9, w - 12, 18);
     });
   }
 
@@ -896,32 +1068,32 @@ export function createPublisherSpinePBR(
 
   // Stamped decorative border
   ctx.strokeStyle = foil.border;
-  ctx.lineWidth = 2;
-  ctx.strokeRect(10, 22, w - 20, h - 44);
+  ctx.lineWidth = 2.8;
+  ctx.strokeRect(14, 32, w - 28, h - 64);
 
   if (foil.isMetallic) {
     mCtx.strokeStyle = '#d4d4d4';
-    mCtx.lineWidth = 2.2;
-    mCtx.strokeRect(10, 22, w - 20, h - 44);
+    mCtx.lineWidth = 3.0;
+    mCtx.strokeRect(14, 32, w - 28, h - 64);
   }
   // Debossed foil impression in bumpMap
   bCtx.strokeStyle = '#4a4a4a';
-  bCtx.lineWidth = 2.2;
-  bCtx.strokeRect(10, 22, w - 20, h - 44);
+  bCtx.lineWidth = 3.0;
+  bCtx.strokeRect(14, 32, w - 28, h - 64);
 
   // Top & bottom crown bands
   ctx.fillStyle = foil.border;
-  ctx.fillRect(10, 34, w - 20, 3);
-  ctx.fillRect(10, h - 37, w - 20, 3);
+  ctx.fillRect(14, 50, w - 28, 4);
+  ctx.fillRect(14, h - 54, w - 28, 4);
   if (foil.isMetallic) {
     mCtx.fillStyle = '#e5e5e5';
-    mCtx.fillRect(10, 34, w - 20, 3);
-    mCtx.fillRect(10, h - 37, w - 20, 3);
+    mCtx.fillRect(14, 50, w - 28, 4);
+    mCtx.fillRect(14, h - 54, w - 28, 4);
   }
 
   const cleanTitle = title.replace(/\s*\([^)]*\)/g, '').split(':')[0].trim();
-  const titleSize = Math.max(16, Math.min(30, Math.round(w * 0.165)));
-  const authorSize = Math.max(12, Math.round(titleSize * 0.70));
+  const titleSize = Math.max(24, Math.min(44, Math.round(w * 0.168)));
+  const authorSize = Math.max(17, Math.round(titleSize * 0.70));
   const displayTitle = (cleanTitle.length > 28 ? cleanTitle.slice(0, 26) + '…' : cleanTitle).toUpperCase();
   const displayAuthor = author.length > 22 ? author.slice(0, 20) + '…' : author;
 
@@ -940,18 +1112,18 @@ export function createPublisherSpinePBR(
 
     if (withShadow) {
       targetCtx.shadowColor = foil.shadow;
-      targetCtx.shadowBlur = 3;
-      targetCtx.shadowOffsetX = 1;
-      targetCtx.shadowOffsetY = 1;
+      targetCtx.shadowBlur = 4;
+      targetCtx.shadowOffsetX = 1.5;
+      targetCtx.shadowOffsetY = 1.5;
     }
 
     targetCtx.fillStyle = titleFill;
     targetCtx.font = `700 ${titleSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
-    targetCtx.fillText(displayTitle, -55, 0);
+    targetCtx.fillText(displayTitle, -82, 0);
 
     targetCtx.fillStyle = authorFill;
     targetCtx.font = `500 ${authorSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
-    targetCtx.fillText(displayAuthor, 255, 0);
+    targetCtx.fillText(displayAuthor, 382, 0);
     targetCtx.restore();
   };
 
@@ -988,7 +1160,7 @@ export function createPublisherSpinePBR(
 
   const map = new THREE.CanvasTexture(canvas);
   map.colorSpace = THREE.SRGBColorSpace;
-  map.anisotropy = 4;
+  map.anisotropy = 16;
 
   const metalnessMap = new THREE.CanvasTexture(foilMask);
   const bumpMap = new THREE.CanvasTexture(bumpCv);
@@ -1070,7 +1242,7 @@ export function createPublisherFrontCoverTexture(
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 4;
+  texture.anisotropy = 16;
   return texture;
 }
 
@@ -1168,6 +1340,7 @@ export function createPublisherBackCoverTexture(
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 16;
   return texture;
 }
 

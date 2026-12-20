@@ -149,7 +149,7 @@ export function SpineScannerModal({
     img.onload = () => {
       const natW = img.naturalWidth || img.width;
       const natH = img.naturalHeight || img.height;
-      const maxDim = 1400;
+      const maxDim = 2200;
       const scale = Math.min(1, maxDim / Math.max(natW, natH));
       const dw = Math.max(40, Math.round(natW * scale));
       const dh = Math.max(40, Math.round(natH * scale));
@@ -263,17 +263,21 @@ export function SpineScannerModal({
     const sw = Math.max(16, Math.round(crop.w * srcCv.width));
     const sh = Math.max(32, Math.round(crop.h * srcCv.height));
 
-    // Output crisp vertical spine texture (220 x 1024)
+    // Output high-DPI vertical spine texture (384 x 1536) for razor-sharp Retina 3D shelf rendering
+    const outW = 384;
+    const outH = 1536;
     const outCv = document.createElement('canvas');
-    outCv.width = 220;
-    outCv.height = 1024;
+    outCv.width = outW;
+    outCv.height = outH;
     const ctx = outCv.getContext('2d', { willReadFrequently: true })!;
-    ctx.drawImage(srcCv, sx, sy, sw, sh, 0, 0, 220, 1024);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(srcCv, sx, sy, sw, sh, 0, 0, outW, outH);
 
     // Extract average spine color so top/bottom board trim matches seamlessly
-    const sample = ctx.getImageData(20, 60, 180, 900).data;
+    const sample = ctx.getImageData(32, 90, outW - 64, outH - 180).data;
     let rS = 0, gS = 0, bS = 0, cnt = 0;
-    for (let i = 0; i < sample.length; i += 32) {
+    for (let i = 0; i < sample.length; i += 48) {
       rS += sample[i];
       gS += sample[i + 1];
       bS += sample[i + 2];
@@ -285,15 +289,15 @@ export function SpineScannerModal({
     const domHex = `#${((1 << 24) + (rAvg << 16) + (gAvg << 8) + bAvg).toString(16).slice(1)}`;
 
     // Add subtle 3D spine edge shading so the photographed spine blends physically into the 3D mesh
-    const edgeGrad = ctx.createLinearGradient(0, 0, 220, 0);
-    edgeGrad.addColorStop(0, 'rgba(0,0,0,0.28)');
-    edgeGrad.addColorStop(0.1, 'rgba(0,0,0,0.0)');
-    edgeGrad.addColorStop(0.9, 'rgba(0,0,0,0.0)');
-    edgeGrad.addColorStop(1, 'rgba(0,0,0,0.30)');
+    const edgeGrad = ctx.createLinearGradient(0, 0, outW, 0);
+    edgeGrad.addColorStop(0, 'rgba(0,0,0,0.26)');
+    edgeGrad.addColorStop(0.09, 'rgba(0,0,0,0.0)');
+    edgeGrad.addColorStop(0.91, 'rgba(0,0,0,0.0)');
+    edgeGrad.addColorStop(1, 'rgba(0,0,0,0.28)');
     ctx.fillStyle = edgeGrad;
-    ctx.fillRect(0, 0, 220, 1024);
+    ctx.fillRect(0, 0, outW, outH);
 
-    const dataUrl = outCv.toDataURL('image/jpeg', 0.86);
+    const dataUrl = outCv.toDataURL('image/jpeg', 0.92);
     onConfirmSpine(dataUrl, domHex);
   };
 

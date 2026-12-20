@@ -9,7 +9,8 @@ import {
   extractRichCoverColor,
   cacheBookCoverLocally,
   getInstantCoverSrc,
-  isKnownInvalidCoverUrl
+  isKnownInvalidCoverUrl,
+  upgradeBookCoverUrl
 } from '../books/bookUtils';
 import {
   getSharedPageTextures,
@@ -28,7 +29,6 @@ const persistentSpineTexCache = new Map<string, THREE.Texture>();
 
 const VEC_ONE = new THREE.Vector3(1, 1, 1);
 const VEC_TINY = new THREE.Vector3(0.01, 0.01, 0.01);
-const VEC_HOLD = new THREE.Vector3(-1.35, -0.75, 5.5);
 const SCRATCH_TARGET = new THREE.Vector3();
 const SCRATCH_SCALE = new THREE.Vector3();
 
@@ -264,7 +264,7 @@ export const BookMesh = React.memo(function BookMesh({
   useLayoutEffect(() => {
     if (!groupRef.current) return;
     if (isPlacing) {
-      groupRef.current.position.copy(VEC_HOLD);
+      groupRef.current.position.set(isMobile ? -0.65 : -1.8, isMobile ? -1.4 : -1.35, isMobile ? 24.0 : 11.0);
     } else {
       groupRef.current.position.set(defaultX, defaultY, 0);
     }
@@ -421,7 +421,9 @@ export const BookMesh = React.memo(function BookMesh({
       depthWrite: true
     });
 
+    const upgradedUrl = book.coverUrl ? upgradeBookCoverUrl(book.coverUrl) : '';
     const cachedCoverTex =
+      (upgradedUrl && persistentCoverTexCache.get(upgradedUrl)) ||
       (book.coverDataUrl && persistentCoverTexCache.get(book.coverDataUrl)) ||
       (book.coverUrl && persistentCoverTexCache.get(book.coverUrl)) ||
       null;
@@ -544,7 +546,9 @@ export const BookMesh = React.memo(function BookMesh({
     img.onload = () => {
       const tex = new THREE.Texture(img);
       tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = 8;
+      tex.anisotropy = 16;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.magFilter = THREE.LinearFilter;
       tex.needsUpdate = true;
       persistentSpineTexCache.set(book.spineUrl!, tex);
       if (alive) {
@@ -558,51 +562,97 @@ export const BookMesh = React.memo(function BookMesh({
     };
   }, [book.spineUrl, materialBundle]);
 
-  // StrictMode-safe async texture loader for book coverUrl / coverDataUrl
+  // StrictMode-safe async HD texture loader for book coverUrl / coverDataUrl (auto-upgrades legacy low-res zoom=1 / -M.jpg covers!)
   useEffect(() => {
-    const coverSrc = getInstantCoverSrc({
+    const instantSrc = getInstantCoverSrc({
       coverDataUrl: book.coverDataUrl,
       coverUrl: book.coverUrl
     });
-    if (!coverSrc || isKnownInvalidCoverUrl(book.coverUrl)) return;
+    const hdRemoteUrl =
+      book.coverUrl && !isKnownInvalidCoverUrl(book.coverUrl)
+        ? upgradeBookCoverUrl(book.coverUrl)
+        : '';
+    const canUpgradeLegacyThumb =
+      Boolean(hdRemoteUrl) &&
+      Boolean(book.coverUrl) &&
+      hdRemoteUrl !== book.coverUrl &&
+      !persistentCoverTexCache.has(hdRemoteUrl);
 
-    const existing =
-      persistentCoverTexCache.get(coverSrc) ||
-      (book.coverUrl ? persistentCoverTexCache.get(book.coverUrl) : undefined);
-    if (existing) {
-      if (materialBundle.frontMat.map !== existing) {
-        materialBundle.frontMat.map = existing;
+    if (!instantSrc && !hdRemoteUrl) return;
+
+    const existingHd = hdRemoteUrl ? persistentCoverTexCache.get(hdRemoteUrl) : undefined;
+    if (existingHd) {
+      if (materialBundle.frontMat.map !== existingHd) {
+        materialBundle.frontMat.map = existingHd;
         materialBundle.frontMat.needsUpdate = true;
       }
       return;
     }
 
-    let alive = true;
-    const img = new Image();
-    if (!coverSrc.startsWith('data:')) {
-      img.crossOrigin = 'Anonymous';
+    const existingInstant =
+      (instantSrc && persistentCoverTexCache.get(instantSrc)) ||
+      (book.coverUrl ? persistentCoverTexCache.get(book.coverUrl) : undefined);
+
+    if (existingInstant && materialBundle.frontMat.map !== existingInstant) {
+      materialBundle.frontMat.map = existingInstant;
+      materialBundle.frontMat.needsUpdate = true;
     }
-    img.onload = () => {
-      const nw = img.naturalWidth || img.width;
-      const nh = img.naturalHeight || img.height;
-      if (nw <= 3 || nh <= 3) return;
-      const tex = new THREE.Texture(img);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = 4;
-      tex.needsUpdate = true;
-      persistentCoverTexCache.set(coverSrc, tex);
-      if (book.coverUrl) persistentCoverTexCache.set(book.coverUrl, tex);
-      if (book.coverDataUrl) persistentCoverTexCache.set(book.coverDataUrl, tex);
-      if (alive) {
-        materialBundle.frontMat.map = tex;
-        materialBundle.frontMat.needsUpdate = true;
+
+    if (existingInstant && !canUpgradeLegacyThumb) {
+      return;
+    }
+
+    let alive = true;
+
+    const loadTexFromSrc = (src: string, cacheKeys: string[], isHdUpgrade: boolean) => {
+      if (!src) return;
+      const img = new Image();
+      if (!src.startsWith('data:')) {
+        img.crossOrigin = 'Anonymous';
       }
+      img.onload = () => {
+        const nw = img.naturalWidth || img.width;
+        const nh = img.naturalHeight || img.height;
+        if (nw <= 3 || nh <= 3) return;
+        // Reject tiny fallback if we already have a sharper texture applied
+        if (isHdUpgrade && nw < 260 && existingInstant) return;
+
+        const tex = new THREE.Texture(img);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.anisotropy = 16;
+        tex.minFilter = THREE.LinearMipmapLinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        tex.needsUpdate = true;
+        for (const k of cacheKeys) {
+          if (k) persistentCoverTexCache.set(k, tex);
+        }
+        if (isHdUpgrade && book.id !== undefined) {
+          cacheBookCoverLocally(src, book.id).catch(() => {});
+        }
+        if (alive) {
+          materialBundle.frontMat.map = tex;
+          materialBundle.frontMat.needsUpdate = true;
+        }
+      };
+      img.src = src;
     };
-    img.src = coverSrc;
+
+    if (!existingInstant && instantSrc) {
+      loadTexFromSrc(
+        instantSrc,
+        [instantSrc, book.coverDataUrl || '', !canUpgradeLegacyThumb ? book.coverUrl || '' : ''],
+        false
+      );
+    }
+
+    if (canUpgradeLegacyThumb && hdRemoteUrl) {
+      loadTexFromSrc(hdRemoteUrl, [hdRemoteUrl, book.coverUrl || ''], true);
+    }
+
     return () => {
       alive = false;
     };
-  }, [book.coverUrl, book.coverDataUrl, materialBundle]);
+  }, [book.id, book.coverUrl, book.coverDataUrl, materialBundle]);
 
   // Dispose only replaced previous materialBundles (never dispose the currently mounted bundle during StrictMode double-effect!)
   const prevBundleRef = useRef<typeof materialBundle | null>(null);
@@ -818,14 +868,35 @@ export const BookMesh = React.memo(function BookMesh({
     }
 
     if (isPlacing) {
-      groupRef.current.position.lerp(VEC_HOLD, dt * 7);
+      // Viewport-adaptive foreground hold pose: keeps the held book clearly visible in the lower-left
+      // safe zone without clipping off-screen or obscuring the bookcase slots!
+      const vw = Math.max(320, state.size.width);
+      const vh = Math.max(400, state.size.height);
+      const persp = state.camera as THREE.PerspectiveCamera;
+      const fovRad = ((persp.fov || 45) * Math.PI) / 180;
+      const holdDist = isMobile ? 6.8 : 6.0;
+      const visH = 2 * holdDist * Math.tan(fovRad / 2);
+      const visW = visH * (vw / vh);
+
+      // Compute camera forward axis so held book stays cleanly framed in front of camera even during transition
+      const holdX = state.camera.position.x - visW * (isMobile ? 0.24 : 0.30);
+      const holdY = state.camera.position.y - visH * (isMobile ? 0.25 : 0.24);
+      const holdZ = state.camera.position.z - holdDist;
+
+      SCRATCH_TARGET.set(holdX, holdY, holdZ);
+      const holdScale = isMobile ? 0.84 : 0.96;
+      SCRATCH_SCALE.set(holdScale, holdScale, holdScale);
+
+      groupRef.current.position.lerp(SCRATCH_TARGET, dt * 8.5);
+      groupRef.current.scale.lerp(SCRATCH_SCALE, dt * 8.5);
 
       const targetAimX = placementMode === 'dpad' && ghostNormPos ? ghostNormPos.x : pointerPos.current.x;
       const targetAimY = placementMode === 'dpad' && ghostNormPos ? ghostNormPos.y : pointerPos.current.y;
 
-      const targetRotX = 0.22 + targetAimY * 0.16;
-      const targetRotY = -0.45 - targetAimX * 1.4;
-      const targetRotZ = 0.08 + targetAimX * 0.35;
+      // 3/4 preview angle (-1.02 rad) reveals BOTH the front cover and spine of the book being placed!
+      const targetRotX = -0.12 + targetAimY * 0.14;
+      const targetRotY = -1.02 - targetAimX * 0.44;
+      const targetRotZ = 0.05 + targetAimX * 0.18;
 
       groupRef.current.rotation.x = THREE.MathUtils.lerp(groupRef.current.rotation.x, targetRotX, dt * 8);
       groupRef.current.rotation.y = THREE.MathUtils.lerp(groupRef.current.rotation.y, targetRotY, dt * 8);
@@ -912,8 +983,6 @@ export const BookMesh = React.memo(function BookMesh({
       groupRef.current.rotation.y = THREE.MathUtils.lerp(groupRef.current.rotation.y, finalRotY, dt * 9);
       groupRef.current.rotation.z = THREE.MathUtils.lerp(groupRef.current.rotation.z, finalRotZ, dt * 9);
     } else {
-      groupRef.current.scale.lerp(VEC_ONE, dt * 4.5);
-
       const canRipple = !hasSelection && !isEditingOrAdding && !isPlacing;
       const isPrimaryElevated = canRipple && (isHovered || isHighlighted);
       const isNeighborRipple = canRipple && !isPrimaryElevated && isNeighborHovered && !isBrowseMode;
@@ -928,15 +997,29 @@ export const BookMesh = React.memo(function BookMesh({
         : isNeighborRipple
         ? 0.22
         : 0;
-      SCRATCH_TARGET.set(defaultX, hoverY, hoverZ);
-
-      groupRef.current.position.lerp(SCRATCH_TARGET, dt * 8.5);
-
       const targetRotX = isPrimaryElevated ? 0.11 : isNeighborRipple ? 0.03 : 0;
       const targetRotZ = isPrimaryElevated ? 0 : leanAngleZ;
-      groupRef.current.rotation.x = THREE.MathUtils.lerp(groupRef.current.rotation.x, targetRotX, dt * 7.0);
-      groupRef.current.rotation.y = THREE.MathUtils.lerp(groupRef.current.rotation.y, 0, dt * 7.0);
-      groupRef.current.rotation.z = THREE.MathUtils.lerp(groupRef.current.rotation.z, targetRotZ, dt * 7.0);
+
+      const posRef = groupRef.current.position;
+      const rotRef = groupRef.current.rotation;
+      const sclRef = groupRef.current.scale;
+      const isAlreadyRested =
+        Math.abs(posRef.x - defaultX) < 0.0004 &&
+        Math.abs(posRef.y - hoverY) < 0.0004 &&
+        Math.abs(posRef.z - hoverZ) < 0.0004 &&
+        Math.abs(rotRef.x - targetRotX) < 0.0004 &&
+        Math.abs(rotRef.y) < 0.0004 &&
+        Math.abs(rotRef.z - targetRotZ) < 0.0004 &&
+        Math.abs(sclRef.x - 1) < 0.0004;
+
+      if (!isAlreadyRested) {
+        sclRef.lerp(VEC_ONE, dt * 4.5);
+        SCRATCH_TARGET.set(defaultX, hoverY, hoverZ);
+        posRef.lerp(SCRATCH_TARGET, dt * 8.5);
+        rotRef.x = THREE.MathUtils.lerp(rotRef.x, targetRotX, dt * 7.0);
+        rotRef.y = THREE.MathUtils.lerp(rotRef.y, 0, dt * 7.0);
+        rotRef.z = THREE.MathUtils.lerp(rotRef.z, targetRotZ, dt * 7.0);
+      }
     }
 
     const targetOpacity =

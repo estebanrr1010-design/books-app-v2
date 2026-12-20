@@ -46,6 +46,33 @@ function hasValidBarcodeChecksum(code: string): boolean {
   return false;
 }
 
+function extractValidIsbnFromFreeText(text: string): string | null {
+  if (!text) return null;
+  // Normalize common OCR digit confusions inside numeric clusters
+  const normalized = text
+    .replace(/[–—−]/g, '-')
+    .replace(/ISBN[-:\s]*/gi, ' ISBN ');
+
+  // Match 13-digit 978 / 979 sequences with optional hyphens or spaces (e.g. "979-13-88015-46-5" or "9 791388 015465")
+  const eanMatches = normalized.match(/9\s*7\s*[89](?:[-\s]*\d){10}/g) || [];
+  for (const m of eanMatches) {
+    const digits = m.replace(/\D/g, '');
+    if (digits.length === 13 && hasValidBarcodeChecksum(digits)) {
+      return digits;
+    }
+  }
+
+  // Match 10-digit ISBN-10 following "ISBN"
+  const isbn10Matches = normalized.match(/ISBN\s*([0-9][-\s0-9]{8,13}[0-9Xx])/gi) || [];
+  for (const m of isbn10Matches) {
+    const clean = m.replace(/^ISBN\s*/i, '').replace(/[^0-9X]/gi, '').toUpperCase();
+    if ((clean.length === 10 || clean.length === 13) && hasValidBarcodeChecksum(clean)) {
+      return clean;
+    }
+  }
+  return null;
+}
+
 function createConfiguredZxingReader(): MultiFormatReader {
   const hints = new Map();
   hints.set(DecodeHintType.POSSIBLE_FORMATS, [
@@ -62,33 +89,77 @@ function createConfiguredZxingReader(): MultiFormatReader {
 }
 
 function enhanceBarcodeCanvas(srcCanvas: HTMLCanvasElement, dstCanvas: HTMLCanvasElement) {
-  dstCanvas.width = srcCanvas.width;
-  dstCanvas.height = srcCanvas.height;
+  const w = srcCanvas.width;
+  const h = srcCanvas.height;
+  dstCanvas.width = w;
+  dstCanvas.height = h;
   const ctx = dstCanvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return;
+  if (!ctx || w < 16 || h < 16) return;
   ctx.drawImage(srcCanvas, 0, 0);
-  const imgData = ctx.getImageData(0, 0, dstCanvas.width, dstCanvas.height);
+  const imgData = ctx.getImageData(0, 0, w, h);
   const d = imgData.data;
 
-  let minLum = 255;
-  let maxLum = 0;
-  for (let i = 0; i < d.length; i += 16) {
-    const lum = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
-    if (lum < minLum) minLum = lum;
-    if (lum > maxLum) maxLum = lum;
+  // 1. Extract luminance plane
+  const lum = new Uint8Array(w * h);
+  for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+    lum[p] = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
   }
-  const range = Math.max(25, maxLum - minLum);
-  const scale = 255 / range;
 
-  for (let i = 0; i < d.length; i += 4) {
-    const lum = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
-    let stretched = (lum - minLum) * scale;
-    const n = Math.max(0, Math.min(1, stretched / 255));
-    stretched = Math.round(n * n * (3 - 2 * n) * 255);
-    d[i] = stretched;
-    d[i + 1] = stretched;
-    d[i + 2] = stretched;
+  // 2. O(W*H) vertical box-average (±radiusY along vertical barcode bars) eliminates camera noise,
+  // paper grain, and JPEG blocks by 5x WITHOUT blurring horizontal bar transitions!
+  const radiusY = Math.max(4, Math.min(14, Math.round(h * 0.01)));
+  const colSums = new Int32Array(w);
+  const vAvg = new Float32Array(w * h);
+
+  // Initialize prefix window for y = 0 (rows 0..radiusY)
+  const initMaxY = Math.min(h - 1, radiusY);
+  for (let yy = 0; yy <= initMaxY; yy++) {
+    const rowOff = yy * w;
+    for (let x = 0; x < w; x++) {
+      colSums[x] += lum[rowOff + x];
+    }
   }
+
+  for (let y = 0; y < h; y++) {
+    const yTop = Math.max(0, y - radiusY);
+    const yBot = Math.min(h - 1, y + radiusY);
+    const count = yBot - yTop + 1;
+    const invCount = 1 / count;
+    const rowOff = y * w;
+    for (let x = 0; x < w; x++) {
+      vAvg[rowOff + x] = colSums[x] * invCount;
+    }
+    // Slide vertical window from y to y + 1
+    const nextAddY = y + 1 + radiusY;
+    const prevRemY = y - radiusY;
+    if (nextAddY < h) {
+      const addOff = nextAddY * w;
+      for (let x = 0; x < w; x++) colSums[x] += lum[addOff + x];
+    }
+    if (prevRemY >= 0) {
+      const remOff = prevRemY * w;
+      for (let x = 0; x < w; x++) colSums[x] -= lum[remOff + x];
+    }
+  }
+
+  // 3. 1D Horizontal Unsharp Deconvolution across bar transitions so soft-focus 1-module EAN-13 bars snap razor-sharp
+  for (let y = 0; y < h; y++) {
+    const rowOff = y * w;
+    for (let x = 0; x < w; x++) {
+      const c = vAvg[rowOff + x];
+      const xm3 = vAvg[rowOff + Math.max(0, x - 3)];
+      const xm2 = vAvg[rowOff + Math.max(0, x - 2)];
+      const xp2 = vAvg[rowOff + Math.min(w - 1, x + 2)];
+      const xp3 = vAvg[rowOff + Math.min(w - 1, x + 3)];
+      const blurH = (xm3 + xm2 + c + xp2 + xp3) * 0.2;
+      const sharp = Math.max(0, Math.min(255, Math.round(c + (c - blurH) * 2.25)));
+      const di = (rowOff + x) * 4;
+      d[di] = sharp;
+      d[di + 1] = sharp;
+      d[di + 2] = sharp;
+    }
+  }
+
   ctx.putImageData(imgData, 0, 0);
 }
 
@@ -266,7 +337,7 @@ function AddBookModalInner({
     if (!trimmed) return;
     audioManager.playButtonHum();
 
-    const digitsOnly = trimmed.replace(/[-\s]/g, '');
+    const digitsOnly = trimmed.replace(/^isbn[:\s-]*/i, '').replace(/[-\s]/g, '');
     if (/^\d{9}[\dXx]?$|^\d{12,13}$/.test(digitsOnly)) {
       await performIsbnLookup(digitsOnly);
       return;
@@ -339,53 +410,119 @@ function AddBookModalInner({
       }
 
       const zxingReader = createConfiguredZxingReader();
+      const cropCv = document.createElement('canvas');
       const workCv = document.createElement('canvas');
       const enhCv = document.createElement('canvas');
 
-      const scales = [1400, 960, 1900];
-      const rotations = [0, 90];
+      // Sub-regions ensure small corner barcodes on full back-cover photos (like bottom-right Spanish EAN-13 blocks)
+      // fill the scanlines cleanly instead of getting drowned out by cover artwork or library stickers!
+      const regions: Array<{ x: number; y: number; w: number; h: number; scales: number[] }> = [
+        { x: 0, y: 0, w: 1, h: 1, scales: [1500, 1000, 2100] },
+        { x: 0, y: 0.42, w: 1, h: 0.58, scales: [1300, 900] },
+        { x: 0.16, y: 0.45, w: 0.84, h: 0.53, scales: [1200, 820] },
+        { x: 0, y: 0.45, w: 0.84, h: 0.53, scales: [1200, 820] },
+        { x: 0.10, y: 0.18, w: 0.80, h: 0.64, scales: [1200] },
+        { x: 0, y: 0, w: 1, h: 0.56, scales: [1200] }
+      ];
+      const rotations = [0, 90, 270, 180];
 
-      for (const rot of rotations) {
-        for (const maxDim of scales) {
-          const ratio = Math.min(1, maxDim / Math.max(natW, natH));
-          const sw = Math.max(60, Math.round(natW * ratio));
-          const sh = Math.max(60, Math.round(natH * ratio));
+      for (const reg of regions) {
+        const sx = Math.floor(reg.x * natW);
+        const sy = Math.floor(reg.y * natH);
+        const sWidth = Math.max(40, Math.floor(reg.w * natW));
+        const sHeight = Math.max(40, Math.floor(reg.h * natH));
 
-          if (rot === 0) {
-            workCv.width = sw;
-            workCv.height = sh;
-            const ctx = workCv.getContext('2d', { willReadFrequently: true })!;
-            ctx.drawImage(img, 0, 0, sw, sh);
-          } else {
-            workCv.width = sh;
-            workCv.height = sw;
-            const ctx = workCv.getContext('2d', { willReadFrequently: true })!;
-            ctx.save();
-            ctx.translate(sh / 2, sw / 2);
-            ctx.rotate(Math.PI / 2);
-            ctx.drawImage(img, -sw / 2, -sh / 2, sw, sh);
-            ctx.restore();
-          }
-
-          const hit = tryZxingDecodeCanvas(zxingReader, workCv);
-          if (hit) {
-            audioManager.playScanSuccess();
-            setQueryInput(hit);
-            await performIsbnLookup(hit);
-            setIsDecodingPhoto(false);
-            return;
-          }
-
-          enhanceBarcodeCanvas(workCv, enhCv);
-          const enhHit = tryZxingDecodeCanvas(zxingReader, enhCv);
-          if (enhHit) {
-            audioManager.playScanSuccess();
-            setQueryInput(enhHit);
-            await performIsbnLookup(enhHit);
-            setIsDecodingPhoto(false);
-            return;
+        // Also test native browser BarcodeDetector on cropped sub-regions!
+        if (nativeDetector && (reg.x > 0 || reg.y > 0 || reg.w < 1 || reg.h < 1)) {
+          cropCv.width = Math.min(1400, sWidth);
+          cropCv.height = Math.max(40, Math.round((sHeight / sWidth) * cropCv.width));
+          const cCtx = cropCv.getContext('2d');
+          if (cCtx) {
+            cCtx.drawImage(img, sx, sy, sWidth, sHeight, 0, 0, cropCv.width, cropCv.height);
+            try {
+              const hits = await nativeDetector.detect(cropCv);
+              for (const h of hits) {
+                const valid = isValidBookBarcode(h.rawValue || '');
+                if (valid && hasValidBarcodeChecksum(valid)) {
+                  audioManager.playScanSuccess();
+                  setQueryInput(valid);
+                  await performIsbnLookup(valid);
+                  setIsDecodingPhoto(false);
+                  return;
+                }
+              }
+            } catch {
+              // continue
+            }
           }
         }
+
+        for (const rot of rotations) {
+          // Skip 180/270 on secondary sub-crops after 0/90 to keep scans snappy while checking all 4 angles on key regions
+          if ((rot === 180 || rot === 270) && reg.scales.length === 1) continue;
+
+          for (const maxDim of reg.scales) {
+            const ratio = Math.min(1.6, maxDim / Math.max(sWidth, sHeight));
+            const sw = Math.max(60, Math.round(sWidth * ratio));
+            const sh = Math.max(60, Math.round(sHeight * ratio));
+
+            const odd = rot === 90 || rot === 270;
+            workCv.width = odd ? sh : sw;
+            workCv.height = odd ? sw : sh;
+            const ctx = workCv.getContext('2d', { willReadFrequently: true })!;
+            if (rot === 0) {
+              ctx.drawImage(img, sx, sy, sWidth, sHeight, 0, 0, sw, sh);
+            } else {
+              ctx.save();
+              ctx.translate(workCv.width / 2, workCv.height / 2);
+              ctx.rotate((rot * Math.PI) / 180);
+              ctx.drawImage(img, sx, sy, sWidth, sHeight, -sw / 2, -sh / 2, sw, sh);
+              ctx.restore();
+            }
+
+            const hit = tryZxingDecodeCanvas(zxingReader, workCv);
+            if (hit) {
+              audioManager.playScanSuccess();
+              setQueryInput(hit);
+              await performIsbnLookup(hit);
+              setIsDecodingPhoto(false);
+              return;
+            }
+
+            enhanceBarcodeCanvas(workCv, enhCv);
+            const enhHit = tryZxingDecodeCanvas(zxingReader, enhCv);
+            if (enhHit) {
+              audioManager.playScanSuccess();
+              setQueryInput(enhHit);
+              await performIsbnLookup(enhHit);
+              setIsDecodingPhoto(false);
+              return;
+            }
+          }
+        }
+      }
+
+      // Fallback: OCR printed "ISBN 978-..." / "979-..." digits right above/below the barcode if bars had glare or curvature!
+      try {
+        const Tesseract = await import('tesseract.js');
+        const ocrScale = Math.min(1, 1500 / Math.max(natW, natH));
+        workCv.width = Math.max(120, Math.round(natW * ocrScale));
+        workCv.height = Math.max(120, Math.round(natH * ocrScale));
+        const oCtx = workCv.getContext('2d', { willReadFrequently: true })!;
+        oCtx.drawImage(img, 0, 0, workCv.width, workCv.height);
+        enhanceBarcodeCanvas(workCv, enhCv);
+
+        const ocrRes = await Tesseract.recognize(enhCv, 'eng');
+        const ocrIsbn = extractValidIsbnFromFreeText(ocrRes?.data?.text || '');
+        if (ocrIsbn) {
+          audioManager.playScanSuccess();
+          setQueryInput(ocrIsbn);
+          await performIsbnLookup(ocrIsbn);
+          setIsDecodingPhoto(false);
+          return;
+        }
+      } catch {
+        // ignore OCR fallback error
       }
 
       setStatusMsg('No barcode detected in photo — try closer or type ISBN below.');

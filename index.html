@@ -37,13 +37,17 @@
       }
       html, body {
         position: fixed;
-        inset: 0;
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
         width: 100%;
         height: 100%;
+        min-height: 100dvh;
         margin: 0;
         padding: 0;
         overflow: hidden;
-        background-color: #0c0a09;
+        background-color: #0e0b09;
         font-family: var(--font-ui);
         -webkit-user-select: none;
         user-select: none;
@@ -51,12 +55,24 @@
       }
       #root {
         position: fixed;
-        inset: 0;
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
         width: 100%;
         height: 100%;
+        min-height: 100dvh;
         margin: 0;
         padding: 0;
         overflow: hidden;
+      }
+      @supports (-webkit-touch-callout: none) {
+        @media (display-mode: standalone), (display-mode: fullscreen) {
+          html, body, #root {
+            height: 100vh !important;
+            min-height: calc(100% + env(safe-area-inset-top, 0px)) !important;
+          }
+        }
       }
       #initial-loader {
         position: fixed;

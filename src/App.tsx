@@ -16,6 +16,7 @@ import {
   SHELF_THICKNESS,
   SHELF_WIDTH,
   BOOK_GAP,
+  computeAdaptiveShelfFraming,
   getBookDimensions,
   extractRichCoverColor,
   cacheBookCoverLocally,
@@ -71,6 +72,32 @@ function formatChronometerDigits(totalSec: number): string {
     return `${String(hrs).padStart(2, '0')}:${mm}:${ss}`;
   }
   return `${mm}:${ss}`;
+}
+
+function computeIosStandaloneFullHeight(): number | null {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return null;
+  const isIos =
+    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (!isIos) return null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const navStandalone = Boolean((window.navigator as any).standalone);
+  const mediaStandalone =
+    Boolean(window.matchMedia?.('(display-mode: standalone)').matches) ||
+    Boolean(window.matchMedia?.('(display-mode: fullscreen)').matches);
+  if (!navStandalone && !mediaStandalone) return null;
+
+  const sw = window.screen?.width || 0;
+  const sh = window.screen?.height || 0;
+  if (!sw || !sh) return null;
+  const isPortrait = window.innerHeight >= window.innerWidth;
+  const expectedFullH = isPortrait ? Math.max(sw, sh) : Math.min(sw, sh);
+  const diff = expectedFullH - window.innerHeight;
+  // WebKit standalone black-translucent bug subtracts safe-area-inset-top (59px) or bottom (34px) from innerHeight
+  if (diff > 0 && diff <= 120) {
+    return expectedFullH;
+  }
+  return null;
 }
 
 type AppTab = 'shelf' | 'shelves' | 'reading-room';
@@ -389,12 +416,34 @@ function MainShelfApp() {
   const [windowWidth, setWindowWidth] = useState(
     typeof window !== 'undefined' ? window.innerWidth : 1200
   );
+  const [windowHeight, setWindowHeight] = useState(
+    typeof window !== 'undefined' ? window.innerHeight : 844
+  );
+  const [iosStandaloneFullHeight, setIosStandaloneFullHeight] = useState<number | null>(() =>
+    computeIosStandaloneFullHeight()
+  );
 
   useEffect(() => {
-    const handleResize = () => setWindowWidth(window.innerWidth);
+    const handleResize = () => {
+      setWindowWidth(window.innerWidth);
+      setWindowHeight(window.innerHeight);
+      setIosStandaloneFullHeight(computeIosStandaloneFullHeight());
+    };
     window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
+    window.addEventListener('orientationchange', handleResize);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleResize);
+    };
   }, []);
+
+  useEffect(() => {
+    const bgHex = theme === 'light' ? '#e3d8c7' : '#0e0b09';
+    const metaEl = document.getElementById('theme-color-meta');
+    if (metaEl) metaEl.setAttribute('content', bgHex);
+    document.documentElement.style.backgroundColor = bgHex;
+    document.body.style.backgroundColor = bgHex;
+  }, [theme]);
 
   const isMobile = windowWidth <= 680;
 
@@ -637,6 +686,11 @@ function MainShelfApp() {
   ]);
 
   const bookShelfPositions = shelfLayout.positionsMap;
+
+  const adaptiveNeutralShelfCamZ = useMemo(() => {
+    const aspect = Math.max(0.32, windowWidth / Math.max(1, windowHeight));
+    return computeAdaptiveShelfFraming(books, bookShelfPositions, totalShelves, aspect).camZ;
+  }, [books, bookShelfPositions, totalShelves, windowWidth, windowHeight]);
 
   const ghostNormPos = useMemo(() => {
     if (!isHoldingPlacingBook || !hoveredPlacement) return null;
@@ -1214,13 +1268,18 @@ function MainShelfApp() {
 
   return (
     <div
+      className="shelf-app-shell"
       onPointerMove={handlePointerMove}
       onTouchMove={handleTouchMove}
       style={{
-        width: '100vw',
-        height: '100dvh',
+        width: '100%',
+        height: iosStandaloneFullHeight ? `${iosStandaloneFullHeight}px` : '100%',
+        minHeight: iosStandaloneFullHeight ? `${iosStandaloneFullHeight}px` : '100dvh',
         position: 'fixed',
-        inset: 0,
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
         margin: 0,
         padding: 0,
         background: isLight ? '#e3d8c7' : '#0e0b09',
@@ -1233,12 +1292,21 @@ function MainShelfApp() {
         html, body, #root {
           width: 100%;
           height: 100%;
+          min-height: 100dvh;
           margin: 0;
           padding: 0;
           overflow: hidden;
           background-color: ${isLight ? '#e3d8c7' : '#0e0b09'};
           -webkit-user-select: none;
           user-select: none;
+        }
+        @supports (-webkit-touch-callout: none) {
+          @media (display-mode: standalone), (display-mode: fullscreen) {
+            html, body, #root, .shelf-app-shell {
+              height: 100vh !important;
+              min-height: calc(100% + env(safe-area-inset-top, 0px)) !important;
+            }
+          }
         }
         .seamless-glass-scroll {
           scrollbar-width: thin;
@@ -3915,7 +3983,13 @@ function MainShelfApp() {
       >
         <Canvas
           frameloop={activeTab === 'shelf' && !isDocHidden ? 'always' : 'never'}
-          dpr={[1, Math.min(typeof window !== 'undefined' ? window.devicePixelRatio : 1, isMobile ? 1.3 : 1.5)]}
+          dpr={[
+            1,
+            Math.min(
+              typeof window !== 'undefined' ? window.devicePixelRatio : 1,
+              isMobile ? 2.0 : 2.25
+            )
+          ]}
           camera={{ position: [0, 0.15, 9.94], fov: 45 }}
           shadows
           gl={{
@@ -3943,7 +4017,11 @@ function MainShelfApp() {
             if (isSettingsOpen) setIsSettingsOpen(false);
           }}
         >
-          <SceneThemeController theme={theme} themeProgressRef={themeProgressRef} />
+          <SceneThemeController
+            theme={theme}
+            themeProgressRef={themeProgressRef}
+            shadowActivityKey={`${books.length}:${totalShelves}:${selectedId ?? 'n'}:${hoveredBookId ?? 'n'}:${highlightedBookId ?? 'n'}:${isHoldingPlacingBook ? `${hoveredPlacement?.row ?? 0}-${hoveredPlacement?.slot ?? 0}` : '0'}:${isDeletingBook ? '1' : '0'}:${isTableActive ? tableStage : '0'}:${isBookOpen ? openPageIndex : 'c'}:${bookTiltEnabled ? 't' : 'f'}:${lampMood}:${theme}`}
+          />
 
           <CameraController
             isSelected={isSelected}
@@ -4070,6 +4148,7 @@ function MainShelfApp() {
             activeRun={activeDeleteRun}
             totalShelves={totalShelves}
             isMobile={isMobile}
+            neutralCamZ={adaptiveNeutralShelfCamZ}
             controlsRef={controlsRef}
             onRunFinished={handleFinishDeleteRun}
           />
@@ -4078,6 +4157,7 @@ function MainShelfApp() {
             session={tableSession}
             stage={tableStage}
             totalShelves={totalShelves}
+            neutralCamZ={adaptiveNeutralShelfCamZ}
             themeProgressRef={themeProgressRef}
             controlsRef={controlsRef}
             onFlightToTableComplete={() => setTableStage('choosing-mode')}
@@ -4094,7 +4174,7 @@ function MainShelfApp() {
               enabled={!selectedId && !isDeletingBook && !isHoldingPlacingBook && !isIdle}
               maxPolarAngle={Math.PI / 2 - 0.03}
               minDistance={3.5}
-              maxDistance={24}
+              maxDistance={48}
               onStart={() => {
                 isUserInteracting.current = true;
               }}

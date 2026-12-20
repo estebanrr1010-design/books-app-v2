@@ -44,12 +44,14 @@ export function TrashcanDeleteDirector({
   activeRun,
   totalShelves,
   isMobile,
+  neutralCamZ = 9.94,
   controlsRef,
   onRunFinished
 }: {
   activeRun: TrashcanDeleteRunSpec | null;
   totalShelves: number;
   isMobile: boolean;
+  neutralCamZ?: number;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   controlsRef: React.RefObject<any>;
   onRunFinished: (bookId: number) => void;
@@ -164,7 +166,7 @@ export function TrashcanDeleteDirector({
         camera.quaternion.slerp(lookDummy.quaternion, lookLerp);
       }
     } else {
-      VEC_NEUTRAL_CAM.set(0, 0.15, 9.94);
+      VEC_NEUTRAL_CAM.set(0, 0.15, neutralCamZ);
       camera.position.lerp(VEC_NEUTRAL_CAM, dt * 4.2);
       if (controlsRef.current) {
         controlsRef.current.target.lerp(VEC_NEUTRAL_LOOK, dt * 4.2);

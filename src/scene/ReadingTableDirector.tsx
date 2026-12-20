@@ -53,8 +53,7 @@ const LAMP_SHADE_OFF = new THREE.Color('#e5ddd0');
 const LAMP_BULB_ON = new THREE.Color('#fff5d6');
 const LAMP_BULB_OFF = new THREE.Color('#cfc8bc');
 
-// Definitive 0.70x main shelf neutral camera distance (14.2 * 0.70 = 9.94)
-const VEC_SHELF_NEUTRAL_CAM = new THREE.Vector3(0, 0.15, 9.94);
+// Neutral main shelf focus target
 const VEC_SHELF_NEUTRAL_LOOK = new THREE.Vector3(0, 0, 0);
 
 // Cozy study room table distance across from the bookcase (hidden while idle on the main shelf!)
@@ -657,6 +656,7 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
   session,
   stage,
   totalShelves,
+  neutralCamZ = 9.94,
   themeProgressRef,
   controlsRef,
   onFlightToTableComplete,
@@ -666,6 +666,7 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
   session: ReadingTableSessionSpec | null;
   stage: ReadingTableStage;
   totalShelves: number;
+  neutralCamZ?: number;
   themeProgressRef: React.MutableRefObject<number>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   controlsRef: React.RefObject<any>;
@@ -1431,7 +1432,7 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
         flyingBookWrapRef.current.scale.setScalar(THREE.MathUtils.lerp(0.88, 1.0, e));
       }
 
-      shelfNeutralCamScratch.copy(VEC_SHELF_NEUTRAL_CAM);
+      shelfNeutralCamScratch.set(0, 0.15, neutralCamZ);
       const turnSin = Math.sin(e * Math.PI);
       const orbitSideX = THREE.MathUtils.lerp(7.6, 8.9, portraitT) * flightScale;
 
