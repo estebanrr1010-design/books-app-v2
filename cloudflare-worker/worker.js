@@ -299,52 +299,6 @@ export default {
       return jsonResp({ ok: pushRes.ok, status: pushRes.status });
     }
 
-    // End-to-end encrypted 24-hour library transfer for iOS Home Screen icon upgrades
-    if (url.pathname === '/api/transfer') {
-      const rawCode = (url.searchParams.get('code') || '').trim().toUpperCase();
-      if (!/^[A-HJ-NP-Z2-9]{6,10}$/.test(rawCode)) {
-        return jsonResp({ ok: false, error: 'Invalid transfer code' }, 400);
-      }
-      const kvKey = `xfer:${rawCode}`;
-
-      if (request.method === 'POST') {
-        const check = await env.SHELF_PUSH_KV.list({ prefix: kvKey, limit: 1 });
-        if (check.keys.some((k) => k.name === kvKey)) {
-          return jsonResp({ ok: false, error: 'Transfer code already in use' }, 409);
-        }
-        const buf = await request.arrayBuffer();
-        if (!buf || buf.byteLength < 16 || buf.byteLength > 24 * 1024 * 1024) {
-          return jsonResp({ ok: false, error: 'Invalid encrypted payload size' }, 400);
-        }
-        await env.SHELF_PUSH_KV.put(kvKey, buf, { expirationTtl: 60 * 60 * 24 });
-        console.log(JSON.stringify({ event: 'transfer_stored', code: rawCode, bytes: buf.byteLength }));
-        return jsonResp({ ok: true, code: rawCode, expiresInSeconds: 86400 });
-      }
-
-      if (request.method === 'GET') {
-        const buf = await env.SHELF_PUSH_KV.get(kvKey, 'arrayBuffer');
-        if (!buf) {
-          return jsonResp({ ok: false, error: 'Transfer snapshot expired or not found' }, 404);
-        }
-        return new Response(buf, {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/octet-stream',
-            'Cache-Control': 'no-store',
-            ...CORS_HEADERS
-          }
-        });
-      }
-    }
-
-    if (request.method === 'POST' && url.pathname === '/api/transfer-complete') {
-      const rawCode = (url.searchParams.get('code') || '').trim().toUpperCase();
-      if (/^[A-HJ-NP-Z2-9]{6,10}$/.test(rawCode)) {
-        await env.SHELF_PUSH_KV.delete(`xfer:${rawCode}`);
-      }
-      return jsonResp({ ok: true });
-    }
-
     return jsonResp({ ok: false, error: 'Not found' }, 404);
   },
 

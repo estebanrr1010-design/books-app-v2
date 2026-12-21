@@ -44,18 +44,6 @@ import {
 } from './scanner/IsbnScannerModal';
 import { OpenBookStudio } from './components/OpenBookStudio';
 import {
-  SeasonalIconUpgradeModal,
-  type SeasonalIconModalMode
-} from './components/SeasonalIconUpgradeModal';
-import {
-  CURRENT_HOLIDAY_ICON_ID,
-  captureIncomingSafariTransferToken,
-  clearSafariTransferSession,
-  getInstalledIconSeasonId,
-  markInstalledIconSeasonDone,
-  type ShelfBackupPayload
-} from './notifications/seasonalIconUpgrade';
-import {
   ReadingRoomView,
   type ReadingRoomFocusTarget
 } from './views/ReadingRoomView';
@@ -109,7 +97,7 @@ function formatChronometerDigits(totalSec: number): string {
   return `${mm}:${ss}`;
 }
 
-const APP_BUILD_VERSION = 'v2.8.1';
+const APP_BUILD_VERSION = 'v2.8.2';
 
 function detectIsIOSDevice(): boolean {
   if (typeof window === 'undefined') return false;
@@ -636,47 +624,90 @@ function MainShelfApp() {
   const [isForceUpdating, setIsForceUpdating] = useState(false);
   const backupFileInputRef = useRef<HTMLInputElement>(null);
 
-  const [safariTransferToken] = useState<string | null>(() =>
-    captureIncomingSafariTransferToken()
-  );
-  const [manualIconModalMode, setManualIconModalMode] =
-    useState<SeasonalIconModalMode | null>(null);
-  const [dismissedAutoIconModal, setDismissedAutoIconModal] = useState<boolean>(false);
+  const handleExportShelfBackup = useCallback(async () => {
+    audioManager.playButtonHum();
+    setDataSyncStatus(null);
+    try {
+      const [shelvesDump, booksDump, entriesDump, sessionsDump] = await Promise.all([
+        db.shelves.toArray(),
+        db.books.toArray(),
+        db.entries.toArray(),
+        db.sessions.toArray()
+      ]);
 
-  const buildShelfBackupJson = useCallback(async () => {
-    const [shelvesDump, booksDump, entriesDump, sessionsDump] = await Promise.all([
-      db.shelves.toArray(),
-      db.books.toArray(),
-      db.entries.toArray(),
-      db.sessions.toArray()
-    ]);
+      const payload = {
+        app: 'Shelf',
+        backupFormatVersion: 1,
+        appVersion: APP_BUILD_VERSION,
+        exportedAt: Date.now(),
+        prefs: {
+          theme,
+          bookTiltEnabled,
+          activeShelfId
+        },
+        shelves: shelvesDump,
+        books: booksDump,
+        entries: entriesDump,
+        sessions: sessionsDump
+      };
 
-    const payload: ShelfBackupPayload = {
-      app: 'Shelf',
-      backupFormatVersion: 1,
-      appVersion: APP_BUILD_VERSION,
-      exportedAt: Date.now(),
-      prefs: {
-        theme,
-        bookTiltEnabled,
-        activeShelfId
-      },
-      shelves: shelvesDump,
-      books: booksDump,
-      entries: entriesDump,
-      sessions: sessionsDump
-    };
+      const jsonStr = JSON.stringify(payload);
+      const dateStamp = toLocalDateKey(Date.now());
+      const fileName = `shelf-backup-${dateStamp}.json`;
+      const blob = new Blob([jsonStr], { type: 'application/json' });
 
-    const dateStamp = toLocalDateKey(Date.now());
-    return {
-      jsonStr: JSON.stringify(payload),
-      fileName: `shelf-backup-${dateStamp}.json`,
-      bookCount: booksDump.length
-    };
+      // Prefer native iOS Share Sheet ("Save to Files") when available so Home Screen PWAs export reliably
+      let sharedViaNative = false;
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        try {
+          const shareFile = new File([blob], fileName, { type: 'application/json' });
+          if (navigator.canShare?.({ files: [shareFile] })) {
+            await navigator.share({
+              files: [shareFile],
+              title: 'Shelf Library Backup'
+            });
+            sharedViaNative = true;
+          }
+        } catch (err) {
+          // If user simply dismissed the iOS share sheet, stop cleanly without double-downloading
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            return;
+          }
+        }
+      }
+
+      if (!sharedViaNative) {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+      }
+
+      setDataSyncStatus(`✓ Backed up ${booksDump.length} book${booksDump.length === 1 ? '' : 's'}`);
+    } catch {
+      setDataSyncStatus('Could not export backup');
+    }
   }, [theme, bookTiltEnabled, activeShelfId]);
 
-  const applyRestoredShelfPayload = useCallback(
-    async (parsed: ShelfBackupPayload) => {
+  const handleImportShelfBackup = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    audioManager.playButtonHum();
+    setDataSyncStatus('Restoring backup…');
+    try {
+      const rawText = await file.text();
+      const parsed = JSON.parse(rawText);
+      if (!parsed || !Array.isArray(parsed.books)) {
+        setDataSyncStatus('Invalid backup file');
+        return;
+      }
+
       const nextShelves: ShelfCollection[] =
         Array.isArray(parsed.shelves) && parsed.shelves.length > 0
           ? parsed.shelves
@@ -723,91 +754,13 @@ function MainShelfApp() {
         setTheme(parsed.prefs.theme);
       }
 
-      markInstalledIconSeasonDone();
-      clearSafariTransferSession();
       setSelectedId(null);
       setEditingBook(null);
       setDataSyncStatus(`✓ Restored ${nextBooks.length} book${nextBooks.length === 1 ? '' : 's'}`);
-      audioManager.playMilestoneChime();
-      showFloatingAlert(
-        {
-          emoji: '🎄',
-          title: 'Library Restored!',
-          subtitle: `${nextBooks.length} book${nextBooks.length === 1 ? '' : 's'} restored to your shelf.`,
-          tone: 'milestone'
-        },
-        6800
-      );
-    },
-    [showFloatingAlert]
-  );
-
-  const handleExportShelfBackup = useCallback(async () => {
-    audioManager.playButtonHum();
-    setDataSyncStatus(null);
-    try {
-      const { jsonStr, fileName, bookCount } = await buildShelfBackupJson();
-      const blob = new Blob([jsonStr], { type: 'application/json' });
-
-      // Prefer native iOS Share Sheet ("Save to Files") when available so Home Screen PWAs export reliably
-      let sharedViaNative = false;
-      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-        try {
-          const shareFile = new File([blob], fileName, { type: 'application/json' });
-          if (navigator.canShare?.({ files: [shareFile] })) {
-            await navigator.share({
-              files: [shareFile],
-              title: 'Shelf Library Backup'
-            });
-            sharedViaNative = true;
-          }
-        } catch (err) {
-          // If user simply dismissed the iOS share sheet, stop cleanly without double-downloading
-          if (err instanceof DOMException && err.name === 'AbortError') {
-            return;
-          }
-        }
-      }
-
-      if (!sharedViaNative) {
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = fileName;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-      }
-
-      setDataSyncStatus(`✓ Backed up ${bookCount} book${bookCount === 1 ? '' : 's'}`);
     } catch {
-      setDataSyncStatus('Could not export backup');
+      setDataSyncStatus('Restore failed — invalid JSON');
     }
-  }, [buildShelfBackupJson]);
-
-  const handleImportShelfBackup = useCallback(
-    async (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      e.target.value = '';
-      if (!file) return;
-
-      audioManager.playButtonHum();
-      setDataSyncStatus('Restoring backup…');
-      try {
-        const rawText = await file.text();
-        const parsed = JSON.parse(rawText) as ShelfBackupPayload;
-        if (!parsed || !Array.isArray(parsed.books)) {
-          setDataSyncStatus('Invalid backup file');
-          return;
-        }
-        await applyRestoredShelfPayload(parsed);
-      } catch {
-        setDataSyncStatus('Restore failed — invalid JSON');
-      }
-    },
-    [applyRestoredShelfPayload]
-  );
+  }, []);
 
   const handleForceAppUpdate = useCallback(async () => {
     audioManager.playButtonHum();
@@ -840,7 +793,7 @@ function MainShelfApp() {
 
       if (resBase && resBase.ok) {
         if (typeof window !== 'undefined' && 'caches' in window) {
-          const shellCache = await window.caches.open('shelf-nav-shell-v5');
+          const shellCache = await window.caches.open('shelf-nav-shell-v6');
           await shellCache.put(baseDir, resBase.clone()).catch(() => {});
         }
         const htmlText = await resBase.text().catch(() => '');
@@ -870,42 +823,6 @@ function MainShelfApp() {
   const shellRef = useRef<HTMLDivElement>(null);
   const isIOSDevice = useMemo(() => detectIsIOSDevice(), []);
   const isIOSStandalone = useMemo(() => detectIsIOSStandalone(), []);
-
-  const autoIconModalMode = useMemo<SeasonalIconModalMode | null>(() => {
-    if (dismissedAutoIconModal || isLoading) return null;
-    if (rawBooks === undefined || rawSessions === undefined) return null;
-
-    if (safariTransferToken) {
-      if (!isIOSStandalone && isIOSDevice) {
-        return 'safari-guide';
-      }
-      if (rawBooks.length === 0) {
-        return 'restore';
-      }
-    }
-
-    if (isIOSStandalone && isFestiveSkin) {
-      const installedSeason = getInstalledIconSeasonId();
-      if (installedSeason === CURRENT_HOLIDAY_ICON_ID) {
-        return null;
-      }
-      const hasAnyLibraryData = rawBooks.length > 0 || rawSessions.length > 0;
-      return hasAnyLibraryData ? 'upgrade' : 'restore';
-    }
-
-    return null;
-  }, [
-    dismissedAutoIconModal,
-    isLoading,
-    rawBooks,
-    rawSessions,
-    safariTransferToken,
-    isIOSStandalone,
-    isIOSDevice,
-    isFestiveSkin
-  ]);
-
-  const activeIconModalMode = manualIconModalMode ?? autoIconModalMode;
   const [windowWidth, setWindowWidth] = useState(
     typeof window !== 'undefined' ? window.innerWidth : 1200
   );
@@ -2477,38 +2394,6 @@ function MainShelfApp() {
           {!isMobile && <span>Add</span>}
         </button>
       </div>
-
-      {/* ALWAYS-MOUNTED HIDDEN BACKUP FILE INPUT (Used by Settings & Seasonal Icon Restore) */}
-      <input
-        ref={backupFileInputRef}
-        type="file"
-        accept=".json,application/json"
-        onChange={handleImportShelfBackup}
-        style={{ display: 'none' }}
-      />
-
-      {/* SEASONAL IPHONE HOME SCREEN ICON UPGRADE & 1-TAP ENCRYPTED RESTORE MODAL */}
-      {activeIconModalMode && (
-        <SeasonalIconUpgradeModal
-          mode={activeIconModalMode}
-          bookCount={allBooks.length}
-          safariTransferToken={safariTransferToken}
-          onBuildBackupJson={async () => {
-            const { jsonStr, fileName } = await buildShelfBackupJson();
-            return { jsonStr, fileName };
-          }}
-          onApplyRestoredPayload={applyRestoredShelfPayload}
-          onPickLocalBackupFile={() => backupFileInputRef.current?.click()}
-          onDismiss={(permanent) => {
-            if (permanent) {
-              markInstalledIconSeasonDone();
-              clearSafariTransferSession();
-            }
-            setManualIconModalMode(null);
-            setDismissedAutoIconModal(true);
-          }}
-        />
-      )}
 
       {/* FLOATING TIMER ALARM & STREAK/GOAL MILESTONE BANNER */}
       {floatingAlertBanner && (
@@ -5271,6 +5156,14 @@ function MainShelfApp() {
                   gap: 7
                 }}
               >
+                <input
+                  ref={backupFileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleImportShelfBackup}
+                  style={{ display: 'none' }}
+                />
+
                 <div style={{ display: 'flex', gap: 7 }}>
                   <button
                     onClick={handleExportShelfBackup}
@@ -5318,61 +5211,7 @@ function MainShelfApp() {
                     <span>📂</span>
                     <span>Restore</span>
                   </button>
-
-                  <button
-                    onClick={() => {
-                      audioManager.playButtonHum();
-                      setIsSettingsOpen(false);
-                      setManualIconModalMode('restore');
-                    }}
-                    title="Restore from copied Shelf transfer link"
-                    style={{
-                      padding: '7px 9px',
-                      borderRadius: 9,
-                      border: '1px solid rgba(255, 248, 240, 0.16)',
-                      background: 'rgba(255, 248, 240, 0.08)',
-                      color: '#f5f0e8',
-                      fontSize: 11.5,
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: 4
-                    }}
-                  >
-                    <span>📋</span>
-                    <span>Paste</span>
-                  </button>
                 </div>
-
-                {isIOSDevice && isFestiveSkin && (
-                  <button
-                    onClick={() => {
-                      audioManager.playButtonHum();
-                      setIsSettingsOpen(false);
-                      setManualIconModalMode('upgrade');
-                    }}
-                    style={{
-                      width: '100%',
-                      padding: '7px 10px',
-                      borderRadius: 9,
-                      border: '1px solid rgba(225, 92, 92, 0.42)',
-                      background: 'rgba(201, 45, 47, 0.18)',
-                      color: '#f7d8d8',
-                      fontSize: 11.5,
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: 6
-                    }}
-                  >
-                    <span>🎅</span>
-                    <span>Update Home Screen Icon</span>
-                  </button>
-                )}
 
                 <button
                   onClick={handleForceAppUpdate}
