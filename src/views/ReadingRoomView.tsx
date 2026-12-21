@@ -8,6 +8,10 @@ import {
   getInstantCoverSrc,
   prewarmBookCovers
 } from '../books/bookUtils';
+import type {
+  NotificationPrefs,
+  ReadingStreakStats
+} from '../notifications/notificationManager';
 import { audioManager } from '../audio/SoundSystem';
 import { TypesetBookPageView } from '../components/OpenBookStudio';
 import {
@@ -16,7 +20,12 @@ import {
   MiniShelfGarlandTrim
 } from '../components/FestiveTabBackdrop';
 
-type SubViewMode = 'covers' | 'commonplace' | 'spectrum';
+export type SubViewMode = 'covers' | 'commonplace' | 'spectrum';
+export interface ReadingRoomFocusTarget {
+  subView: SubViewMode;
+  bookId?: number;
+  nonce: number;
+}
 type SortMode = 'recent' | 'rating' | 'pages' | 'title' | 'shelf';
 type FilterMode = 'all' | 'with-pages' | 'hardcover' | ReadingStatus;
 type SpectrumSort = 'color' | 'time' | 'height' | 'pages' | 'rating';
@@ -72,6 +81,14 @@ export function ReadingRoomView({
   isLight,
   isMobile,
   isFestive = false,
+  initialFocus = null,
+  onConsumeInitialFocus,
+  streakStats,
+  notifPrefs,
+  pushStatusMsg,
+  isPushBusy = false,
+  onToggleStreakPush,
+  onUpdateNotifPrefs,
   onInspectOnShelf,
   onOpenBookReader,
   onStartBookTimer,
@@ -88,18 +105,28 @@ export function ReadingRoomView({
   isLight: boolean;
   isMobile: boolean;
   isFestive?: boolean;
+  initialFocus?: ReadingRoomFocusTarget | null;
+  onConsumeInitialFocus?: () => void;
+  streakStats?: ReadingStreakStats;
+  notifPrefs?: NotificationPrefs;
+  pushStatusMsg?: string;
+  isPushBusy?: boolean;
+  onToggleStreakPush?: () => void;
+  onUpdateNotifPrefs?: (patch: Partial<NotificationPrefs>) => void;
   onInspectOnShelf: (bookId: number) => void;
   onOpenBookReader: (bookId: number, entryIndex?: number) => void;
   onStartBookTimer: (bookId: number) => void;
   onAddManualReadingTime: (bookId: number, durationMinutes: number, dateKey: string) => void;
   onAddBookClick: () => void;
 }) {
-  const [subView, setSubView] = useState<SubViewMode>('covers');
+  const [subView, setSubView] = useState<SubViewMode>(() => initialFocus?.subView ?? 'covers');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortMode, setSortMode] = useState<SortMode>('recent');
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
   const [spectrumSort, setSpectrumSort] = useState<SpectrumSort>('color');
-  const [selectedSpectrumId, setSelectedSpectrumId] = useState<number | null>(null);
+  const [selectedSpectrumId, setSelectedSpectrumId] = useState<number | null>(
+    () => initialFocus?.bookId ?? null
+  );
   const [failedCoverIds, setFailedCoverIds] = useState<Record<number, boolean>>({});
   const [isAddTimeOpen, setIsAddTimeOpen] = useState(false);
   const [isSpectrumInfoExpanded, setIsSpectrumInfoExpanded] = useState(false);
@@ -110,6 +137,25 @@ export function ReadingRoomView({
     book: SavedBook;
     pageIdx: number;
   } | null>(null);
+
+  useEffect(() => {
+    if (!initialFocus) return;
+    if (initialFocus.bookId !== undefined) {
+      const targetBookId = initialFocus.bookId;
+      window.requestAnimationFrame(() => {
+        const el = document.querySelector(`[data-spine-book-id="${targetBookId}"]`);
+        if (el && 'scrollIntoView' in el) {
+          (el as HTMLElement).scrollIntoView({
+            behavior: 'smooth',
+            inline: 'center',
+            block: 'nearest'
+          });
+        }
+      });
+    }
+    onConsumeInitialFocus?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialFocus?.nonce]);
 
   useEffect(() => {
     prewarmBookCovers(books);
@@ -916,6 +962,7 @@ export function ReadingRoomView({
                   return (
                     <div
                       key={book.id}
+                      data-spine-book-id={book.id}
                       onClick={() => {
                         audioManager.playSpineTick();
                         setSelectedSpectrumId(book.id ?? null);
@@ -1042,6 +1089,232 @@ export function ReadingRoomView({
                 )}
               </div>
             </div>
+
+            {/* Compact Streak, Weekly Reading Goal & Quick Daily Reminder Strip */}
+            {streakStats && notifPrefs && (
+              <div
+                style={{
+                  background: cardBg,
+                  border: cardBorder,
+                  borderRadius: 18,
+                  padding: isMobile ? '12px 14px' : '13px 18px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10
+                  }}
+                >
+                  {/* Streak + Weekly Goal Readout */}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        padding: '4px 10px',
+                        borderRadius: 999,
+                        fontSize: 12,
+                        fontWeight: 700,
+                        background:
+                          streakStats.currentStreak > 0
+                            ? 'rgba(217, 169, 98, 0.20)'
+                            : isLight
+                            ? 'rgba(42, 34, 25, 0.06)'
+                            : 'rgba(255, 248, 240, 0.06)',
+                        border:
+                          streakStats.currentStreak > 0
+                            ? '1px solid rgba(217, 169, 98, 0.42)'
+                            : cardBorder,
+                        color:
+                          streakStats.currentStreak > 0
+                            ? isLight
+                              ? '#825514'
+                              : '#f2cf94'
+                            : secondaryText
+                      }}
+                    >
+                      <span>🔥</span>
+                      <span>
+                        {streakStats.currentStreak}{' '}
+                        {streakStats.currentStreak === 1 ? 'day' : 'days'}
+                      </span>
+                      {streakStats.hasReadToday && (
+                        <span style={{ opacity: 0.85, fontWeight: 600 }}>· ✓ today</span>
+                      )}
+                    </span>
+
+                    <div
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 7,
+                        padding: '4px 10px',
+                        borderRadius: 999,
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        background: isLight
+                          ? 'rgba(42, 34, 25, 0.055)'
+                          : 'rgba(255, 248, 240, 0.055)',
+                        border: cardBorder,
+                        color: primaryText
+                      }}
+                    >
+                      <span>🏆</span>
+                      <span>
+                        Week: {streakStats.weeklyReadMinutes}m / {notifPrefs.weeklyGoalMinutes}m
+                      </span>
+                      <select
+                        aria-label="Weekly reading goal"
+                        value={notifPrefs.weeklyGoalMinutes}
+                        onChange={(e) => {
+                          audioManager.playButtonHum();
+                          onUpdateNotifPrefs?.({
+                            weeklyGoalMinutes: Number(e.target.value) || 120
+                          });
+                        }}
+                        style={{
+                          background: 'transparent',
+                          border: 'none',
+                          color: isLight ? '#5c4b37' : '#d5cbc0',
+                          fontSize: 11,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                          outline: 'none',
+                          padding: 0
+                        }}
+                      >
+                        <option value={60} style={{ color: '#1a1613' }}>1h goal</option>
+                        <option value={120} style={{ color: '#1a1613' }}>2h goal</option>
+                        <option value={180} style={{ color: '#1a1613' }}>3h goal</option>
+                        <option value={300} style={{ color: '#1a1613' }}>5h goal</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Quick Daily Streak Push Toggle & Time Picker */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                    <input
+                      type="time"
+                      aria-label="Daily reminder time"
+                      value={notifPrefs.reminderTime}
+                      onChange={(e) => {
+                        if (e.target.value) {
+                          onUpdateNotifPrefs?.({ reminderTime: e.target.value });
+                        }
+                      }}
+                      style={{
+                        height: 29,
+                        padding: '0 8px',
+                        borderRadius: 9,
+                        border: cardBorder,
+                        background: isLight
+                          ? 'rgba(42, 34, 25, 0.06)'
+                          : 'rgba(255, 248, 240, 0.07)',
+                        color: primaryText,
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        colorScheme: isLight ? 'light' : 'dark',
+                        outline: 'none'
+                      }}
+                    />
+                    <button
+                      onClick={() => onToggleStreakPush?.()}
+                      disabled={isPushBusy}
+                      style={{
+                        height: 29,
+                        padding: '0 11px',
+                        borderRadius: 999,
+                        border: notifPrefs.streakReminderEnabled
+                          ? '1px solid rgba(132, 169, 140, 0.55)'
+                          : cardBorder,
+                        background: notifPrefs.streakReminderEnabled
+                          ? 'rgba(132, 169, 140, 0.24)'
+                          : isLight
+                          ? 'rgba(42, 34, 25, 0.06)'
+                          : 'rgba(255, 248, 240, 0.07)',
+                        color: notifPrefs.streakReminderEnabled
+                          ? isLight
+                            ? '#21482c'
+                            : '#d2e9d7'
+                          : secondaryText,
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        cursor: isPushBusy ? 'default' : 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5
+                      }}
+                    >
+                      <span>🔔</span>
+                      <span>
+                        {isPushBusy
+                          ? '…'
+                          : notifPrefs.streakReminderEnabled
+                          ? 'Push ON'
+                          : 'Push OFF'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Thin Weekly Goal Progress Track */}
+                <div
+                  style={{
+                    width: '100%',
+                    height: 5,
+                    borderRadius: 999,
+                    background: isLight
+                      ? 'rgba(42, 34, 25, 0.08)'
+                      : 'rgba(255, 248, 240, 0.08)',
+                    overflow: 'hidden'
+                  }}
+                >
+                  <div
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.round(
+                          (streakStats.weeklyReadMinutes /
+                            Math.max(1, notifPrefs.weeklyGoalMinutes)) *
+                            100
+                        )
+                      )}%`,
+                      height: '100%',
+                      borderRadius: 999,
+                      background:
+                        streakStats.weeklyReadMinutes >= notifPrefs.weeklyGoalMinutes
+                          ? '#79ab86'
+                          : '#d9a962',
+                      transition: 'width 0.35s ease'
+                    }}
+                  />
+                </div>
+
+                {pushStatusMsg && (
+                  <div
+                    style={{
+                      fontSize: 11,
+                      color: pushStatusMsg.startsWith('✓')
+                        ? isLight
+                          ? '#255634'
+                          : '#b8e0c1'
+                        : secondaryText,
+                      fontWeight: 500
+                    }}
+                  >
+                    {pushStatusMsg}
+                  </div>
+                )}
+              </div>
+            )}
 
             {activeSpectrumBook && (() => {
               const activeStats =

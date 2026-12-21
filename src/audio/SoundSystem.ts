@@ -731,6 +731,84 @@ export class SoundSystem {
       pSrc.start(now + 0.01);
     }
   }
+
+  // Soft, warm library desk-bell / celesta harmonic chime when the Reading Table timer reaches 00:00
+  public playTimerCompleteChime() {
+    this.resume();
+    if (!this.canPlaySfx()) return;
+    const now = this.ctx!.currentTime;
+    const notes = [523.25, 659.25, 783.99, 1046.5]; // C5 -> E5 -> G5 -> C6
+
+    notes.forEach((freq, idx) => {
+      const t = now + idx * 0.13;
+      const dur = 1.45 - idx * 0.08;
+
+      const oscFund = this.ctx!.createOscillator();
+      const oscHarm = this.ctx!.createOscillator();
+      const harmGain = this.ctx!.createGain();
+      const noteGain = this.ctx!.createGain();
+
+      oscFund.type = 'sine';
+      oscFund.frequency.setValueAtTime(freq, t);
+
+      oscHarm.type = 'triangle';
+      oscHarm.frequency.setValueAtTime(freq * 2, t);
+      harmGain.gain.setValueAtTime(0.14, t);
+      harmGain.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+
+      noteGain.gain.setValueAtTime(0.0001, t);
+      noteGain.gain.linearRampToValueAtTime(0.17 - idx * 0.02, t + 0.018);
+      noteGain.gain.exponentialRampToValueAtTime(0.0002, t + dur);
+
+      oscFund.connect(noteGain);
+      oscHarm.connect(harmGain);
+      harmGain.connect(noteGain);
+      noteGain.connect(this.sfxMasterGain!);
+
+      oscFund.onended = () => {
+        oscFund.disconnect();
+        oscHarm.disconnect();
+        harmGain.disconnect();
+        noteGain.disconnect();
+      };
+
+      oscFund.start(t);
+      oscHarm.start(t);
+      oscFund.stop(t + dur + 0.05);
+      oscHarm.stop(t + dur + 0.05);
+    });
+  }
+
+  // Warm celebratory arpeggio shimmer when reaching a Streak or Weekly Reading Goal milestone
+  public playMilestoneChime() {
+    this.resume();
+    if (!this.canPlaySfx()) return;
+    const now = this.ctx!.currentTime;
+    const notes = [440.0, 554.37, 659.25, 880.0, 1108.73]; // A4 major 9th shimmer
+
+    notes.forEach((freq, idx) => {
+      const t = now + idx * 0.095;
+      const dur = 1.25;
+      const osc = this.ctx!.createOscillator();
+      const gain = this.ctx!.createGain();
+
+      osc.type = idx % 2 === 0 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(0.13, t + 0.016);
+      gain.gain.exponentialRampToValueAtTime(0.0002, t + dur);
+
+      osc.connect(gain);
+      gain.connect(this.sfxMasterGain!);
+      osc.onended = () => {
+        osc.disconnect();
+        gain.disconnect();
+      };
+      osc.start(t);
+      osc.stop(t + dur + 0.04);
+    });
+  }
 }
 
 export const audioManager = new SoundSystem();

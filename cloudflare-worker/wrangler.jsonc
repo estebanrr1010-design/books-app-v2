@@ -1,0 +1,26 @@
+{
+  // Deployed live at https://shelf-smart-push.estebanrr1010-shelf.workers.dev
+  // Secret VAPID_PRIVATE_JWK is stored securely in Cloudflare Worker secret bindings (never in git)
+  "name": "shelf-smart-push",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-21",
+  "workers_dev": true,
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 1 }
+  },
+  "triggers": {
+    "crons": ["*/15 * * * *"]
+  },
+  "kv_namespaces": [
+    {
+      "binding": "SHELF_PUSH_KV",
+      "id": "a424682ddfe54481a2b6d8798b4e2cbc"
+    }
+  ],
+  "vars": {
+    "VAPID_PUBLIC_KEY": "BL8KaTWlMriCCA6MmOQEmBkp4DU0ZLQOJuJtop2keiJIcQQpdpydeCIfq9V0LC5PpLxczDbveqIqVmPaHssWXT4",
+    "VAPID_SUBJECT": "mailto:estebanrr1010@gmail.com"
+  }
+}

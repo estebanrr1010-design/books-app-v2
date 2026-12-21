@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'shelf-nav-shell-v3';
+const SHELL_CACHE = 'shelf-nav-shell-v4';
 
 self.addEventListener('install', () => {
   self.skipWaiting();
@@ -19,6 +19,10 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
+
+  // Skip shell caching on localhost so Vite dev HMR is never cached
+  const host = self.location.hostname;
+  if (host === 'localhost' || host === '127.0.0.1') return;
 
   const accept = req.headers.get('accept') || '';
   if (req.mode === 'navigate' || accept.includes('text/html')) {
@@ -46,4 +50,62 @@ self.addEventListener('fetch', (event) => {
       })()
     );
   }
+});
+
+// Incoming Web Push notification from Shelf Smart Push Cloudflare Worker
+self.addEventListener('push', (event) => {
+  let payload = {
+    title: 'Shelf Reading Reminder',
+    body: 'Open Shelf for a quiet reading session.',
+    tag: 'shelf-daily-streak',
+    url: './'
+  };
+
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      if (parsed && typeof parsed === 'object') {
+        payload = { ...payload, ...parsed };
+      }
+    } catch {
+      const txt = event.data.text();
+      if (txt) payload.body = txt;
+    }
+  }
+
+  event.waitUntil(
+    self.registration.showNotification(payload.title, {
+      body: payload.body,
+      icon: './icon-192.png',
+      badge: './icon-192.png',
+      tag: payload.tag || 'shelf-notification',
+      renotify: true,
+      data: { url: payload.url || './' }
+    })
+  );
+});
+
+// Tapping any Shelf push or timer notification focuses or launches the app
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const relUrl = (event.notification.data && event.notification.data.url) || './';
+  const targetUrl = new URL(relUrl, self.registration.scope).href;
+
+  event.waitUntil(
+    (async () => {
+      const clientList = await self.clients.matchAll({
+        type: 'window',
+        includeUncontrolled: true
+      });
+      for (const client of clientList) {
+        if ('focus' in client) {
+          await client.focus();
+          return;
+        }
+      }
+      if (self.clients.openWindow) {
+        await self.clients.openWindow(targetUrl);
+      }
+    })()
+  );
 });

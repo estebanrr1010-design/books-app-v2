@@ -1,0 +1,366 @@
+// Shelf Smart Push Cloudflare Worker (RFC 8292 VAPID ES256 + RFC 8291 aes128gcm Web Push)
+// Live URL: https://shelf-smart-push.estebanrr1010-shelf.workers.dev
+// Note: VAPID_PRIVATE_JWK is stored exclusively in Cloudflare secret_text binding (never in source control).
+
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type'
+};
+
+function jsonResp(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...CORS_HEADERS
+    }
+  });
+}
+
+function b64UrlEncode(bytes) {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let bin = '';
+  for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function b64UrlDecode(str) {
+  const pad = '='.repeat((4 - (str.length % 4)) % 4);
+  const b64 = (str + pad).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(b64);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+function concatBytes(...arrays) {
+  const total = arrays.reduce((acc, a) => acc + a.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const a of arrays) {
+    out.set(a, offset);
+    offset += a.length;
+  }
+  return out;
+}
+
+async function hmacSha256(keyBytes, dataBytes) {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    keyBytes,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, dataBytes);
+  return new Uint8Array(sig);
+}
+
+async function hkdfExtractAndExpand(salt, ikm, info, length) {
+  const prk = await hmacSha256(salt, ikm);
+  const infoPlusOne = concatBytes(info, new Uint8Array([1]));
+  const okm = await hmacSha256(prk, infoPlusOne);
+  return okm.slice(0, length);
+}
+
+async function createVapidJwt(endpointUrl, vapidSubject, privateJwk) {
+  const parsed = new URL(endpointUrl);
+  const audience = `${parsed.protocol}//${parsed.host}`;
+  const exp = Math.floor(Date.now() / 1000) + 12 * 3600;
+  const enc = new TextEncoder();
+
+  const headerB64 = b64UrlEncode(enc.encode(JSON.stringify({ typ: 'JWT', alg: 'ES256' })));
+  const payloadB64 = b64UrlEncode(
+    enc.encode(JSON.stringify({ aud: audience, exp, sub: vapidSubject }))
+  );
+  const unsignedToken = `${headerB64}.${payloadB64}`;
+
+  const signingKey = await crypto.subtle.importKey(
+    'jwk',
+    privateJwk,
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['sign']
+  );
+  const signature = await crypto.subtle.sign(
+    { name: 'ECDSA', hash: 'SHA-256' },
+    signingKey,
+    enc.encode(unsignedToken)
+  );
+
+  return `${unsignedToken}.${b64UrlEncode(new Uint8Array(signature))}`;
+}
+
+async function encryptWebPushPayload(subscription, payloadObj) {
+  const enc = new TextEncoder();
+  const uaPublicBytes = b64UrlDecode(subscription.keys.p256dh);
+  const authSecretBytes = b64UrlDecode(subscription.keys.auth);
+
+  const clientPublicKey = await crypto.subtle.importKey(
+    'raw',
+    uaPublicBytes,
+    { name: 'ECDH', namedCurve: 'P-256' },
+    true,
+    []
+  );
+  const asKeyPair = await crypto.subtle.generateKey(
+    { name: 'ECDH', namedCurve: 'P-256' },
+    true,
+    ['deriveBits']
+  );
+  const asPublicBytes = new Uint8Array(
+    await crypto.subtle.exportKey('raw', asKeyPair.publicKey)
+  );
+  const ecdhSecretBytes = new Uint8Array(
+    await crypto.subtle.deriveBits(
+      { name: 'ECDH', public: clientPublicKey },
+      asKeyPair.privateKey,
+      256
+    )
+  );
+
+  const keyInfo = concatBytes(enc.encode('WebPush: info\0'), uaPublicBytes, asPublicBytes);
+  const ikm = await hkdfExtractAndExpand(authSecretBytes, ecdhSecretBytes, keyInfo, 32);
+
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const cek = await hkdfExtractAndExpand(
+    salt,
+    ikm,
+    enc.encode('Content-Encoding: aes128gcm\0'),
+    16
+  );
+  const nonce = await hkdfExtractAndExpand(
+    salt,
+    ikm,
+    enc.encode('Content-Encoding: nonce\0'),
+    12
+  );
+
+  const plaintext = enc.encode(JSON.stringify(payloadObj));
+  const paddedPlaintext = concatBytes(plaintext, new Uint8Array([2]));
+
+  const aesKey = await crypto.subtle.importKey('raw', cek, { name: 'AES-GCM' }, false, ['encrypt']);
+  const ciphertext = new Uint8Array(
+    await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, aesKey, paddedPlaintext)
+  );
+
+  const rsBytes = new Uint8Array(4);
+  new DataView(rsBytes.buffer).setUint32(0, 4096, false);
+  const header = concatBytes(salt, rsBytes, new Uint8Array([asPublicBytes.length]), asPublicBytes);
+  return concatBytes(header, ciphertext);
+}
+
+async function sendEncryptedWebPush(subscription, payloadObj, env) {
+  const privateJwk = JSON.parse(env.VAPID_PRIVATE_JWK);
+  const jwt = await createVapidJwt(
+    subscription.endpoint,
+    env.VAPID_SUBJECT || 'mailto:estebanrr1010@gmail.com',
+    privateJwk
+  );
+  const bodyBytes = await encryptWebPushPayload(subscription, payloadObj);
+
+  return fetch(subscription.endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: `vapid t=${jwt}, k=${env.VAPID_PUBLIC_KEY}`,
+      'Content-Encoding': 'aes128gcm',
+      'Content-Type': 'application/octet-stream',
+      TTL: '43200',
+      Urgency: 'normal'
+    },
+    body: bodyBytes
+  });
+}
+
+function getLocalClockInZone(timeZone) {
+  let fmt;
+  try {
+    fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: timeZone || 'UTC',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    });
+  } catch {
+    fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'UTC',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    });
+  }
+  const parts = Object.fromEntries(fmt.formatToParts(new Date()).map((p) => [p.type, p.value]));
+  const hour = Number(parts.hour || 0) % 24;
+  const minute = Number(parts.minute || 0);
+  return {
+    localDateKey: `${parts.year}-${parts.month}-${parts.day}`,
+    minutesOfDay: hour * 60 + minute
+  };
+}
+
+export default {
+  async fetch(request, env) {
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
+    const url = new URL(request.url);
+
+    if (request.method === 'GET' && (url.pathname === '/' || url.pathname === '/api/health')) {
+      return jsonResp({
+        ok: true,
+        service: 'shelf-smart-push',
+        vapidPublicKey: env.VAPID_PUBLIC_KEY
+      });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/sync') {
+      const body = await request.json().catch(() => null);
+      if (
+        !body ||
+        typeof body.deviceId !== 'string' ||
+        body.deviceId.length < 8 ||
+        typeof body.deviceSecret !== 'string' ||
+        !body.subscription?.endpoint ||
+        !body.subscription?.keys?.p256dh ||
+        !body.subscription?.keys?.auth
+      ) {
+        return jsonResp({ ok: false, error: 'Invalid sync payload' }, 400);
+      }
+
+      const kvKey = `sub:${body.deviceId}`;
+      const existing = await env.SHELF_PUSH_KV.get(kvKey, 'json');
+      if (existing && existing.deviceSecret && existing.deviceSecret !== body.deviceSecret) {
+        return jsonResp({ ok: false, error: 'Device secret mismatch' }, 403);
+      }
+
+      const record = {
+        deviceId: body.deviceId,
+        deviceSecret: body.deviceSecret,
+        subscription: body.subscription,
+        enabled: body.enabled !== false,
+        reminderTime:
+          typeof body.reminderTime === 'string' && /^\d{2}:\d{2}$/.test(body.reminderTime)
+            ? body.reminderTime
+            : '20:30',
+        timeZone: typeof body.timeZone === 'string' ? body.timeZone : 'UTC',
+        lastReadDateKey: typeof body.lastReadDateKey === 'string' ? body.lastReadDateKey : '',
+        currentStreak: Number(body.currentStreak) || 0,
+        weeklyGoalMinutes: Number(body.weeklyGoalMinutes) || 120,
+        weeklyReadMinutes: Number(body.weeklyReadMinutes) || 0,
+        activeBookTitle:
+          typeof body.activeBookTitle === 'string' ? body.activeBookTitle.slice(0, 90) : '',
+        lastNotifiedDateKey: existing?.lastNotifiedDateKey || '',
+        updatedAt: Date.now()
+      };
+
+      await env.SHELF_PUSH_KV.put(kvKey, JSON.stringify(record), {
+        expirationTtl: 60 * 60 * 24 * 120
+      });
+      console.log(JSON.stringify({ event: 'sync_subscription', deviceId: body.deviceId }));
+      return jsonResp({ ok: true });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/unsubscribe') {
+      const body = await request.json().catch(() => null);
+      if (!body?.deviceId || !body?.deviceSecret) {
+        return jsonResp({ ok: false, error: 'Missing credentials' }, 400);
+      }
+      const kvKey = `sub:${body.deviceId}`;
+      const existing = await env.SHELF_PUSH_KV.get(kvKey, 'json');
+      if (existing && existing.deviceSecret === body.deviceSecret) {
+        await env.SHELF_PUSH_KV.delete(kvKey);
+      }
+      return jsonResp({ ok: true });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/test-push') {
+      const body = await request.json().catch(() => null);
+      if (!body?.subscription?.endpoint) {
+        return jsonResp({ ok: false, error: 'Missing subscription' }, 400);
+      }
+      const bookPart = body.activeBookTitle ? ` Pick up "${body.activeBookTitle}" anytime.` : '';
+      const pushRes = await sendEncryptedWebPush(
+        body.subscription,
+        {
+          title: '📚 Shelf Smart Reminders Active',
+          body: `Your reading streak notifications are connected!${bookPart}`,
+          tag: 'shelf-test-push',
+          url: './'
+        },
+        env
+      );
+      return jsonResp({ ok: pushRes.ok, status: pushRes.status });
+    }
+
+    return jsonResp({ ok: false, error: 'Not found' }, 404);
+  },
+
+  async scheduled(_controller, env) {
+    let cursor = undefined;
+    let delivered = 0;
+    let skipped = 0;
+
+    do {
+      const listRes = await env.SHELF_PUSH_KV.list({ prefix: 'sub:', cursor });
+      cursor = listRes.list_complete ? undefined : listRes.cursor;
+
+      for (const item of listRes.keys) {
+        const rec = await env.SHELF_PUSH_KV.get(item.name, 'json');
+        if (!rec || !rec.enabled || !rec.subscription?.endpoint) {
+          skipped++;
+          continue;
+        }
+
+        const { localDateKey, minutesOfDay } = getLocalClockInZone(rec.timeZone);
+        if (rec.lastReadDateKey === localDateKey || rec.lastNotifiedDateKey === localDateKey) {
+          skipped++;
+          continue;
+        }
+
+        const [rh, rm] = (rec.reminderTime || '20:30').split(':').map(Number);
+        const targetMin = (rh || 20) * 60 + (rm || 30);
+        if (minutesOfDay < targetMin || minutesOfDay > targetMin + 75) {
+          skipped++;
+          continue;
+        }
+
+        const streakCount = Number(rec.currentStreak) || 0;
+        const title =
+          streakCount > 0
+            ? `🔥 Keep your ${streakCount}-day reading streak alive!`
+            : '📖 Time for a quiet reading session';
+        const body = rec.activeBookTitle
+          ? `Open "${rec.activeBookTitle}" for a few minutes tonight to log today's reading.`
+          : "Even 10 minutes with a book tonight keeps your Shelf progress moving.";
+
+        const pushRes = await sendEncryptedWebPush(
+          rec.subscription,
+          { title, body, tag: `shelf-streak-${localDateKey}`, url: './' },
+          env
+        ).catch(() => null);
+
+        if (pushRes && (pushRes.status === 404 || pushRes.status === 410)) {
+          await env.SHELF_PUSH_KV.delete(item.name);
+          continue;
+        }
+
+        if (pushRes && pushRes.ok) {
+          rec.lastNotifiedDateKey = localDateKey;
+          await env.SHELF_PUSH_KV.put(item.name, JSON.stringify(rec), {
+            expirationTtl: 60 * 60 * 24 * 120
+          });
+          delivered++;
+        }
+      }
+    } while (cursor);
+
+    console.log(JSON.stringify({ event: 'cron_sweep_complete', delivered, skipped }));
+  }
+};

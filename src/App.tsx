@@ -43,7 +43,10 @@ import {
   type EditBookSavePayload
 } from './scanner/IsbnScannerModal';
 import { OpenBookStudio } from './components/OpenBookStudio';
-import { ReadingRoomView } from './views/ReadingRoomView';
+import {
+  ReadingRoomView,
+  type ReadingRoomFocusTarget
+} from './views/ReadingRoomView';
 import { ShelvesView } from './views/ShelvesView';
 import {
   TrashcanDeleteDirector,
@@ -60,6 +63,18 @@ import {
   persistFestiveSkinEnabled,
   readInitialFestiveSkinEnabled
 } from './scene/festiveSkinUtils';
+import {
+  computeReadingStreakStats,
+  detectUnlockedMilestone,
+  disableSmartPushSubscription,
+  enableAndSubscribeSmartPush,
+  fireLocalSystemNotification,
+  loadNotificationPrefs,
+  saveNotificationPrefs,
+  syncSmartPushMetadata,
+  triggerTestSmartPush,
+  type NotificationPrefs
+} from './notifications/notificationManager';
 
 function toLocalDateKey(ts: number): string {
   const d = new Date(ts);
@@ -82,7 +97,7 @@ function formatChronometerDigits(totalSec: number): string {
   return `${mm}:${ss}`;
 }
 
-const APP_BUILD_VERSION = 'v2.7.6';
+const APP_BUILD_VERSION = 'v2.8.0';
 
 function detectIsIOSDevice(): boolean {
   if (typeof window === 'undefined') return false;
@@ -347,6 +362,7 @@ function MainShelfApp() {
   const [isPageModalExpanded, setIsPageModalExpanded] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AppTab>('shelf');
+  const [roomInitialFocus, setRoomInitialFocus] = useState<ReadingRoomFocusTarget | null>(null);
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [lampMood, setLampMood] = useState<LampMood>('warm');
   // Book tilt next to the bookend is OFF by default and controlled from Settings!
@@ -407,31 +423,177 @@ function MainShelfApp() {
   const [isPickingTimerDuration, setIsPickingTimerDuration] = useState<boolean>(false);
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
   const [isChronoRunning, setIsChronoRunning] = useState<boolean>(false);
+  const [timerAlarmTriggered, setTimerAlarmTriggered] = useState<boolean>(false);
   const tableSessionCounterRef = useRef(1);
-  const lastChronoPerfRef = useRef<number>(0);
+  const lastChronoWallMsRef = useRef<number>(0);
+  const elapsedSecondsRef = useRef<number>(0);
   const isTableActive = tableStage !== 'idle';
 
   useEffect(() => {
-    if (tableStage !== 'reading-active' || !isChronoRunning) return;
-    lastChronoPerfRef.current = performance.now();
-    const id = window.setInterval(() => {
-      const now = performance.now();
-      const dtSec = Math.min(0.5, Math.max(0, (now - lastChronoPerfRef.current) / 1000));
-      lastChronoPerfRef.current = now;
+    elapsedSecondsRef.current = elapsedSeconds;
+  }, [elapsedSeconds]);
 
-      setElapsedSeconds((prev) => {
-        const next = prev + dtSec;
-        if (chronoMode === 'timer' && next >= timerGoalSeconds) {
-          setIsChronoRunning(false);
-          setTableStage('confirm-stop');
+  // Notifications, Timer Alarms & Streak/Goal Milestones State
+  const [notifPrefs, setNotifPrefs] = useState<NotificationPrefs>(() => loadNotificationPrefs());
+  const [pushStatusMsg, setPushStatusMsg] = useState<string>('');
+  const [isPushBusy, setIsPushBusy] = useState<boolean>(false);
+  const [floatingAlertBanner, setFloatingAlertBanner] = useState<{
+    emoji: string;
+    title: string;
+    subtitle: string;
+    tone: 'alarm' | 'milestone';
+  } | null>(null);
+  const floatingAlertTimerRef = useRef<number | null>(null);
+
+  const showFloatingAlert = useCallback(
+    (
+      payload: {
+        emoji: string;
+        title: string;
+        subtitle: string;
+        tone: 'alarm' | 'milestone';
+      },
+      durationMs = 6800
+    ) => {
+      if (floatingAlertTimerRef.current !== null) {
+        window.clearTimeout(floatingAlertTimerRef.current);
+      }
+      setFloatingAlertBanner(payload);
+      floatingAlertTimerRef.current = window.setTimeout(() => {
+        setFloatingAlertBanner(null);
+        floatingAlertTimerRef.current = null;
+      }, durationMs);
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (floatingAlertTimerRef.current !== null) {
+        window.clearTimeout(floatingAlertTimerRef.current);
+      }
+    };
+  }, []);
+
+  const streakStats = useMemo(() => computeReadingStreakStats(allSessions), [allSessions]);
+
+  const activeReadingBookTitle = useMemo(() => {
+    const readingOnActive = books.find((b) => (b.readingStatus ?? 'reading') === 'reading');
+    if (readingOnActive?.title) return readingOnActive.title;
+    const readingAny = allBooks.find((b) => (b.readingStatus ?? 'reading') === 'reading');
+    if (readingAny?.title) return readingAny.title;
+    return books[0]?.title || allBooks[0]?.title || '';
+  }, [books, allBooks]);
+
+  useEffect(() => {
+    if (!notifPrefs.streakReminderEnabled) return;
+    void syncSmartPushMetadata({
+      prefs: notifPrefs,
+      stats: streakStats,
+      activeBookTitle: activeReadingBookTitle
+    });
+  }, [notifPrefs, streakStats, activeReadingBookTitle]);
+
+  const handleUpdateNotifPrefs = useCallback((patch: Partial<NotificationPrefs>) => {
+    setNotifPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveNotificationPrefs(next);
+      return next;
+    });
+  }, []);
+
+  const handleToggleStreakPush = useCallback(async () => {
+    if (isPushBusy) return;
+    audioManager.playButtonHum();
+    if (notifPrefs.streakReminderEnabled) {
+      const next = { ...notifPrefs, streakReminderEnabled: false };
+      setNotifPrefs(next);
+      saveNotificationPrefs(next);
+      setPushStatusMsg('Daily push reminders paused.');
+      await disableSmartPushSubscription();
+      return;
+    }
+
+    setIsPushBusy(true);
+    setPushStatusMsg('Connecting smart push reminder…');
+    const res = await enableAndSubscribeSmartPush({
+      prefs: { ...notifPrefs, streakReminderEnabled: true },
+      stats: streakStats,
+      activeBookTitle: activeReadingBookTitle
+    });
+    setIsPushBusy(false);
+    setPushStatusMsg(res.message);
+
+    if (res.ok) {
+      const next = { ...notifPrefs, streakReminderEnabled: true };
+      setNotifPrefs(next);
+      saveNotificationPrefs(next);
+    }
+  }, [isPushBusy, notifPrefs, streakStats, activeReadingBookTitle]);
+
+  const handleSendTestPush = useCallback(async () => {
+    if (isPushBusy) return;
+    audioManager.playButtonHum();
+    setIsPushBusy(true);
+    setPushStatusMsg('Sending test notification…');
+    const res = await triggerTestSmartPush(activeReadingBookTitle);
+    setIsPushBusy(false);
+    setPushStatusMsg(res.message);
+  }, [isPushBusy, activeReadingBookTitle]);
+
+  useEffect(() => {
+    if (tableStage !== 'reading-active' || !isChronoRunning) return;
+    lastChronoWallMsRef.current = Date.now();
+    const id = window.setInterval(() => {
+      const nowWall = Date.now();
+      const dtSec = Math.min(14400, Math.max(0, (nowWall - lastChronoWallMsRef.current) / 1000));
+      lastChronoWallMsRef.current = nowWall;
+
+      const next = elapsedSecondsRef.current + dtSec;
+      if (chronoMode === 'timer' && next >= timerGoalSeconds) {
+        elapsedSecondsRef.current = timerGoalSeconds;
+        setElapsedSeconds(timerGoalSeconds);
+        setIsChronoRunning(false);
+        setTimerAlarmTriggered(true);
+        setTableStage('confirm-stop');
+
+        if (notifPrefs.timerAlarmEnabled) {
+          audioManager.playTimerCompleteChime();
+          const minsLabel = Math.max(1, Math.round(timerGoalSeconds / 60));
+          const bookLabel = tableSession?.book.title || 'your book';
+          showFloatingAlert(
+            {
+              emoji: '🔔',
+              title: 'Reading Timer Complete',
+              subtitle: `${minsLabel}m finished on ${bookLabel} — finish below or add +5m / +10m.`,
+              tone: 'alarm'
+            },
+            9000
+          );
+          void fireLocalSystemNotification(
+            '⏱️ Reading Timer Complete',
+            `${minsLabel}m session finished for ${bookLabel}. Tap to save or add +5m / +10m.`,
+            'shelf-timer-complete'
+          );
+        } else {
           audioManager.playButtonHum();
-          return timerGoalSeconds;
         }
-        return next;
-      });
-    }, 100);
+        return;
+      }
+
+      elapsedSecondsRef.current = next;
+      setElapsedSeconds(next);
+    }, 200);
     return () => window.clearInterval(id);
-  }, [tableStage, isChronoRunning, chronoMode, timerGoalSeconds]);
+  }, [
+    tableStage,
+    isChronoRunning,
+    chronoMode,
+    timerGoalSeconds,
+    notifPrefs.timerAlarmEnabled,
+    tableSession?.book.title,
+    showFloatingAlert
+  ]);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingBook, setEditingBook] = useState<SavedBook | null>(null);
@@ -631,7 +793,7 @@ function MainShelfApp() {
 
       if (resBase && resBase.ok) {
         if (typeof window !== 'undefined' && 'caches' in window) {
-          const shellCache = await window.caches.open('shelf-nav-shell-v3');
+          const shellCache = await window.caches.open('shelf-nav-shell-v4');
           await shellCache.put(baseDir, resBase.clone()).catch(() => {});
         }
         const htmlText = await resBase.text().catch(() => '');
@@ -1489,7 +1651,9 @@ function MainShelfApp() {
       setIsBrowseMode(false);
       setHoveredBookId(null);
       setHighlightedBookId(null);
+      elapsedSecondsRef.current = 0;
       setElapsedSeconds(0);
+      setTimerAlarmTriggered(false);
       setIsChronoRunning(false);
       setIsPickingTimerDuration(false);
 
@@ -1510,7 +1674,9 @@ function MainShelfApp() {
 
   const handleChooseChronoMode = useCallback((mode: ChronometerMode) => {
     setChronoMode(mode);
+    elapsedSecondsRef.current = 0;
     setElapsedSeconds(0);
+    setTimerAlarmTriggered(false);
     if (mode === 'timer') {
       setIsPickingTimerDuration(true);
       setIsChronoRunning(false);
@@ -1521,17 +1687,64 @@ function MainShelfApp() {
     setTableStage('reading-active');
   }, []);
 
+  const handleExtendReadingTimer = useCallback((extraMinutes: number) => {
+    audioManager.playButtonHum();
+    setTimerGoalSeconds((prev) => prev + extraMinutes * 60);
+    setTimerAlarmTriggered(false);
+    setFloatingAlertBanner(null);
+    setTableStage('reading-active');
+    setIsChronoRunning(true);
+  }, []);
+
+  const recordSessionAndCheckMilestones = useCallback(
+    async (newSession: BookReadingSession) => {
+      const prevStats = computeReadingStreakStats(allSessions);
+      await db.sessions.add(newSession);
+      const nextStats = computeReadingStreakStats([...allSessions, newSession]);
+
+      const unlocked = detectUnlockedMilestone(prevStats, nextStats, notifPrefs);
+      if (unlocked) {
+        audioManager.playMilestoneChime();
+        showFloatingAlert(
+          {
+            emoji: unlocked.emoji,
+            title: unlocked.title,
+            subtitle: unlocked.subtitle,
+            tone: 'milestone'
+          },
+          7800
+        );
+        void fireLocalSystemNotification(
+          `${unlocked.emoji} ${unlocked.title}`,
+          unlocked.subtitle,
+          `shelf-milestone-${unlocked.id}`
+        );
+      }
+
+      if (notifPrefs.streakReminderEnabled) {
+        void syncSmartPushMetadata({
+          prefs: notifPrefs,
+          stats: nextStats,
+          activeBookTitle: activeReadingBookTitle
+        });
+      }
+    },
+    [allSessions, notifPrefs, showFloatingAlert, activeReadingBookTitle]
+  );
+
   const handleConfirmFinishReading = useCallback(async () => {
     const bookId = tableSession?.book.id;
-    const loggedSec = Math.round(elapsedSeconds);
+    const loggedSec = Math.round(elapsedSecondsRef.current || elapsedSeconds);
     setIsChronoRunning(false);
     setIsPickingTimerDuration(false);
+    setTimerAlarmTriggered(false);
+    setFloatingAlertBanner(null);
     audioManager.playPageTurn();
     audioManager.playDeepSoftWhoosh();
     setTableStage('flying-to-shelf');
 
     if (bookId !== undefined && loggedSec >= 1) {
-      await db.sessions.add({
+      await recordSessionAndCheckMilestones({
         bookId,
         durationSeconds: loggedSec,
         dateKey: toLocalDateKey(Date.now()),
@@ -1539,13 +1752,13 @@ function MainShelfApp() {
         createdAt: Date.now()
       });
     }
-  }, [tableSession, elapsedSeconds, chronoMode]);
+  }, [tableSession, elapsedSeconds, chronoMode, recordSessionAndCheckMilestones]);
 
   const handleAddManualReadingTime = useCallback(
     async (bookId: number, durationMinutes: number, dateKey: string) => {
       const cleanMins = Math.max(1, Math.min(720, Math.round(durationMinutes)));
       audioManager.playButtonHum();
-      await db.sessions.add({
+      await recordSessionAndCheckMilestones({
         bookId,
         durationSeconds: cleanMins * 60,
         dateKey: dateKey || toLocalDateKey(Date.now()),
@@ -1553,7 +1766,7 @@ function MainShelfApp() {
         createdAt: Date.now()
       });
     },
-    []
+    [recordSessionAndCheckMilestones]
   );
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -2013,7 +2226,7 @@ function MainShelfApp() {
           )}
         </div>
 
-        {/* Center: Tab Switcher (Shelf · Shelves · Room) */}
+        {/* Center: Tab Switcher (Shelf · Room · Shelves) */}
         <div
           style={{
             display: 'flex',
@@ -2065,42 +2278,7 @@ function MainShelfApp() {
           <button
             onClick={() => {
               audioManager.playButtonHum();
-              setActiveTab('shelves');
-              setIsDropdownOpen(false);
-              setIsSettingsOpen(false);
-            }}
-            title="Manage Shelves"
-            style={{
-              height: 32,
-              padding: isMobile ? '0 12px' : '0 15px',
-              borderRadius: 999,
-              border:
-                activeTab === 'shelves' && isFestiveSkin
-                  ? '1px solid rgba(223, 180, 106, 0.44)'
-                  : '1px solid transparent',
-              cursor: 'pointer',
-              fontSize: 12.5,
-              fontWeight: 600,
-              background:
-                activeTab === 'shelves'
-                  ? isFestiveSkin
-                    ? 'rgba(38, 76, 48, 0.62)'
-                    : 'rgba(245, 240, 232, 0.16)'
-                  : 'transparent',
-              color: activeTab === 'shelves' ? '#f5f0e8' : '#a39a90',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              transition: 'all 0.16s ease'
-            }}
-          >
-            <span>🗂️</span>
-            {!isMobile && <span>Shelves</span>}
-          </button>
-
-          <button
-            onClick={() => {
-              audioManager.playButtonHum();
+              setRoomInitialFocus(null);
               setActiveTab('reading-room');
               setIsDropdownOpen(false);
               setIsSettingsOpen(false);
@@ -2147,6 +2325,42 @@ function MainShelfApp() {
               </span>
             )}
           </button>
+
+          <button
+            onClick={() => {
+              audioManager.playButtonHum();
+              setActiveTab('shelves');
+              setIsDropdownOpen(false);
+              setIsSettingsOpen(false);
+            }}
+            title="Manage Shelves"
+            style={{
+              height: 32,
+              padding: isMobile ? '0 12px' : '0 15px',
+              borderRadius: 999,
+              border:
+                activeTab === 'shelves' && isFestiveSkin
+                  ? '1px solid rgba(223, 180, 106, 0.44)'
+                  : '1px solid transparent',
+              cursor: 'pointer',
+              fontSize: 12.5,
+              fontWeight: 600,
+              background:
+                activeTab === 'shelves'
+                  ? isFestiveSkin
+                    ? 'rgba(38, 76, 48, 0.62)'
+                    : 'rgba(245, 240, 232, 0.16)'
+                  : 'transparent',
+              color: activeTab === 'shelves' ? '#f5f0e8' : '#a39a90',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              transition: 'all 0.16s ease'
+            }}
+          >
+            <span>🗂️</span>
+            {!isMobile && <span>Shelves</span>}
+          </button>
         </div>
 
         {/* Right: + Add Button */}
@@ -2181,6 +2395,94 @@ function MainShelfApp() {
         </button>
       </div>
 
+      {/* FLOATING TIMER ALARM & STREAK/GOAL MILESTONE BANNER */}
+      {floatingAlertBanner && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{
+            position: 'absolute',
+            top: 'calc(env(safe-area-inset-top, 0px) + 14px)',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 240,
+            width: isMobile ? 'calc(100% - 28px)' : 'auto',
+            minWidth: isMobile ? 0 : 320,
+            maxWidth: 420,
+            padding: '10px 14px',
+            borderRadius: 18,
+            background:
+              floatingAlertBanner.tone === 'milestone'
+                ? 'rgba(26, 22, 18, 0.96)'
+                : 'rgba(24, 21, 18, 0.96)',
+            backdropFilter: 'blur(30px) saturate(210%)',
+            WebkitBackdropFilter: 'blur(30px) saturate(210%)',
+            border:
+              floatingAlertBanner.tone === 'milestone'
+                ? '1px solid rgba(232, 185, 106, 0.52)'
+                : '1px solid rgba(152, 198, 162, 0.48)',
+            boxShadow:
+              '0 18px 44px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 248, 240, 0.18)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 11,
+            color: '#faf5ec'
+          }}
+        >
+          <span
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: '50%',
+              flexShrink: 0,
+              background:
+                floatingAlertBanner.tone === 'milestone'
+                  ? 'rgba(232, 185, 106, 0.22)'
+                  : 'rgba(132, 169, 140, 0.24)',
+              border:
+                floatingAlertBanner.tone === 'milestone'
+                  ? '1px solid rgba(232, 185, 106, 0.46)'
+                  : '1px solid rgba(164, 206, 173, 0.46)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: 16
+            }}
+          >
+            {floatingAlertBanner.emoji}
+          </span>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 12.5, fontWeight: 700, color: '#faf5ec' }}>
+              {floatingAlertBanner.title}
+            </div>
+            <div
+              style={{
+                fontSize: 11,
+                color: '#c8bfb3',
+                marginTop: 1.5,
+                lineHeight: 1.32
+              }}
+            >
+              {floatingAlertBanner.subtitle}
+            </div>
+          </div>
+          <button
+            onClick={() => setFloatingAlertBanner(null)}
+            title="Dismiss"
+            style={{
+              background: 'transparent',
+              border: 'none',
+              color: '#a39a90',
+              fontSize: 13,
+              cursor: 'pointer',
+              padding: '4px 6px',
+              flexShrink: 0
+            }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {/* SHELVES COLLECTION TAB */}
       {activeTab === 'shelves' && (
         <ShelvesView
@@ -2211,6 +2513,14 @@ function MainShelfApp() {
           isLight={isLight}
           isMobile={isMobile}
           isFestive={isFestiveSkin}
+          initialFocus={roomInitialFocus}
+          onConsumeInitialFocus={() => setRoomInitialFocus(null)}
+          streakStats={streakStats}
+          notifPrefs={notifPrefs}
+          pushStatusMsg={pushStatusMsg}
+          isPushBusy={isPushBusy}
+          onToggleStreakPush={handleToggleStreakPush}
+          onUpdateNotifPrefs={handleUpdateNotifPrefs}
           onInspectOnShelf={(bookId) => {
             setActiveTab('shelf');
             setSelectedId(bookId);
@@ -2806,7 +3116,7 @@ function MainShelfApp() {
                 </button>
               </div>
 
-              {/* Side Popup Action Button (Open/Add Page, Scan Spine, Change Position, Delete Book) */}
+              {/* Side Popup Action Button (Open/Add Page, Progress, Edit Book, Change Position, Delete Book) */}
               <button
                 onClick={() => {
                   audioManager.playButtonHum();
@@ -2832,28 +3142,6 @@ function MainShelfApp() {
                   <circle cx="12" cy="12" r="2" />
                   <circle cx="19" cy="12" r="2" />
                 </svg>
-                {activeBookEntries.length > 0 && (
-                  <span
-                    style={{
-                      position: 'absolute',
-                      top: -3,
-                      right: -3,
-                      minWidth: 18,
-                      height: 18,
-                      padding: '0 4px',
-                      borderRadius: 999,
-                      background: '#6e9c79',
-                      color: '#f5f0e8',
-                      fontSize: 10,
-                      fontWeight: 700,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center'
-                    }}
-                  >
-                    {activeBookEntries.length}
-                  </span>
-                )}
               </button>
 
               {/* Side Action Popup Menu */}
@@ -2864,16 +3152,17 @@ function MainShelfApp() {
                     position: 'absolute',
                     bottom: isMobile ? mobileBottomInset(78) : 96,
                     right: isMobile ? 16 : 34,
-                    width: 220,
+                    width: 228,
                     background: 'rgba(22, 19, 17, 0.96)',
                     backdropFilter: 'blur(32px) saturate(210%)',
+                    WebkitBackdropFilter: 'blur(32px) saturate(210%)',
                     border: uiPillBorder,
                     borderRadius: 20,
                     padding: 8,
                     boxShadow: '0 24px 52px rgba(0, 0, 0, 0.82), inset 0 1px 0 rgba(255, 248, 240, 0.16)',
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: 4,
+                    gap: 5,
                     zIndex: 86
                   }}
                 >
@@ -2887,8 +3176,8 @@ function MainShelfApp() {
                     style={{
                       display: 'flex',
                       alignItems: 'center',
-                      justifyContent: 'space-between',
-                      padding: '10px 12px',
+                      gap: 11,
+                      padding: '8px 11px',
                       borderRadius: 13,
                       border: 'none',
                       background: 'rgba(132, 169, 140, 0.16)',
@@ -2899,21 +3188,75 @@ function MainShelfApp() {
                       textAlign: 'left'
                     }}
                   >
-                    <span>📖 Open / Add Page</span>
-                    {activeBookEntries.length > 0 && (
-                      <span
-                        style={{
-                          fontSize: 10.5,
-                          padding: '1px 7px',
-                          borderRadius: 999,
-                          background: 'rgba(132, 169, 140, 0.32)',
-                          color: '#eaf4ec',
-                          fontWeight: 700
-                        }}
-                      >
-                        {activeBookEntries.length}
-                      </span>
-                    )}
+                    <span
+                      style={{
+                        width: 29,
+                        height: 29,
+                        borderRadius: '50%',
+                        flexShrink: 0,
+                        background: 'rgba(132, 169, 140, 0.24)',
+                        border: '1px solid rgba(176, 214, 184, 0.44)',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontSize: 14,
+                        lineHeight: 1
+                      }}
+                    >
+                      📖
+                    </span>
+                    <span>Open / Add Page</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      audioManager.playButtonHum();
+                      const targetId = activeBook.id;
+                      setSelectedId(null);
+                      setIsFlipped(false);
+                      setIsBookOpen(false);
+                      setShowDetailsSheet(false);
+                      setIsActionMenuOpen(false);
+                      setRoomInitialFocus({
+                        subView: 'spectrum',
+                        bookId: targetId,
+                        nonce: Date.now()
+                      });
+                      setActiveTab('reading-room');
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 11,
+                      padding: '8px 11px',
+                      borderRadius: 13,
+                      border: 'none',
+                      background: 'rgba(217, 169, 98, 0.12)',
+                      color: '#f5ead8',
+                      fontSize: 13,
+                      fontWeight: 500,
+                      cursor: 'pointer',
+                      textAlign: 'left'
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: 29,
+                        height: 29,
+                        borderRadius: '50%',
+                        flexShrink: 0,
+                        background: 'rgba(217, 169, 98, 0.20)',
+                        border: '1px solid rgba(228, 190, 128, 0.42)',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontSize: 13.5,
+                        lineHeight: 1
+                      }}
+                    >
+                      📊
+                    </span>
+                    <span>Progress</span>
                   </button>
 
                   <button
@@ -2925,8 +3268,8 @@ function MainShelfApp() {
                     style={{
                       display: 'flex',
                       alignItems: 'center',
-                      justifyContent: 'space-between',
-                      padding: '10px 12px',
+                      gap: 11,
+                      padding: '8px 11px',
                       borderRadius: 13,
                       border: 'none',
                       background: 'rgba(255, 248, 240, 0.05)',
@@ -2937,7 +3280,24 @@ function MainShelfApp() {
                       textAlign: 'left'
                     }}
                   >
-                    <span>✏️ Edit Book</span>
+                    <span
+                      style={{
+                        width: 29,
+                        height: 29,
+                        borderRadius: '50%',
+                        flexShrink: 0,
+                        background: 'rgba(255, 248, 240, 0.09)',
+                        border: '1px solid rgba(255, 248, 240, 0.24)',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontSize: 13.5,
+                        lineHeight: 1
+                      }}
+                    >
+                      ✏️
+                    </span>
+                    <span>Edit Book</span>
                   </button>
 
                   <button
@@ -2954,7 +3314,8 @@ function MainShelfApp() {
                     style={{
                       display: 'flex',
                       alignItems: 'center',
-                      padding: '10px 12px',
+                      gap: 11,
+                      padding: '8px 11px',
                       borderRadius: 13,
                       border: 'none',
                       background: 'rgba(255, 248, 240, 0.05)',
@@ -2965,7 +3326,24 @@ function MainShelfApp() {
                       textAlign: 'left'
                     }}
                   >
-                    <span>📍 Change Position</span>
+                    <span
+                      style={{
+                        width: 29,
+                        height: 29,
+                        borderRadius: '50%',
+                        flexShrink: 0,
+                        background: 'rgba(255, 248, 240, 0.09)',
+                        border: '1px solid rgba(255, 248, 240, 0.24)',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontSize: 13.5,
+                        lineHeight: 1
+                      }}
+                    >
+                      📍
+                    </span>
+                    <span>Change Position</span>
                   </button>
 
                   <button
@@ -2973,7 +3351,8 @@ function MainShelfApp() {
                     style={{
                       display: 'flex',
                       alignItems: 'center',
-                      padding: '10px 12px',
+                      gap: 11,
+                      padding: '8px 11px',
                       borderRadius: 13,
                       border: 'none',
                       background: 'rgba(220, 60, 55, 0.14)',
@@ -2984,7 +3363,24 @@ function MainShelfApp() {
                       textAlign: 'left'
                     }}
                   >
-                    <span>🗑️ Delete Book</span>
+                    <span
+                      style={{
+                        width: 29,
+                        height: 29,
+                        borderRadius: '50%',
+                        flexShrink: 0,
+                        background: 'rgba(220, 60, 55, 0.22)',
+                        border: '1px solid rgba(248, 128, 122, 0.42)',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontSize: 13.5,
+                        lineHeight: 1
+                      }}
+                    >
+                      🗑️
+                    </span>
+                    <span>Delete Book</span>
                   </button>
                 </div>
               )}
@@ -3563,7 +3959,9 @@ function MainShelfApp() {
                       <button
                         onClick={() => {
                           audioManager.playButtonHum();
+                          elapsedSecondsRef.current = 0;
                           setElapsedSeconds(0);
+                          setTimerAlarmTriggered(false);
                           setIsPickingTimerDuration(false);
                           setIsChronoRunning(true);
                         }}
@@ -3682,6 +4080,7 @@ function MainShelfApp() {
                         onClick={() => {
                           audioManager.playButtonHum();
                           setIsChronoRunning(false);
+                          setTimerAlarmTriggered(false);
                           setTableStage('confirm-stop');
                         }}
                         title="Stop"
@@ -3713,79 +4112,123 @@ function MainShelfApp() {
                     display: 'flex',
                     flexDirection: 'column',
                     alignItems: 'center',
-                    padding: '0 22px',
+                    padding: '0 18px',
                     textAlign: 'center',
-                    gap: 14
+                    gap: 11
                   }}
                 >
                   <div
                     style={{
-                      fontSize: 13.5,
+                      fontSize: 13,
                       fontWeight: 600,
                       color: '#faf5ec',
                       lineHeight: 1.3
                     }}
                   >
-                    Stopped reading?
+                    {timerAlarmTriggered && chronoMode === 'timer'
+                      ? '🔔 Time is up!'
+                      : 'Stopped reading?'}
                   </div>
 
+                  {timerAlarmTriggered && chronoMode === 'timer' && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                      <button
+                        onClick={() => handleExtendReadingTimer(5)}
+                        style={{
+                          padding: '5px 10px',
+                          borderRadius: 999,
+                          border: '1px solid rgba(255, 248, 240, 0.26)',
+                          background: 'rgba(255, 248, 240, 0.11)',
+                          color: '#faf5ec',
+                          fontSize: 11.5,
+                          fontWeight: 600,
+                          cursor: 'pointer'
+                        }}
+                      >
+                        +5m
+                      </button>
+                      <button
+                        onClick={() => handleExtendReadingTimer(10)}
+                        style={{
+                          padding: '5px 10px',
+                          borderRadius: 999,
+                          border: '1px solid rgba(255, 248, 240, 0.26)',
+                          background: 'rgba(255, 248, 240, 0.11)',
+                          color: '#faf5ec',
+                          fontSize: 11.5,
+                          fontWeight: 600,
+                          cursor: 'pointer'
+                        }}
+                      >
+                        +10m
+                      </button>
+                    </div>
+                  )}
+
                   <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+                    {!(timerAlarmTriggered && chronoMode === 'timer') && (
+                      <button
+                        onClick={() => {
+                          audioManager.playButtonHum();
+                          setTableStage('reading-active');
+                          setIsChronoRunning(true);
+                        }}
+                        title="Keep Reading"
+                        style={{
+                          width: 40,
+                          height: 40,
+                          borderRadius: '50%',
+                          border: '1px solid rgba(255, 248, 240, 0.24)',
+                          background: 'rgba(255, 248, 240, 0.08)',
+                          color: '#e5ddd3',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          cursor: 'pointer',
+                          padding: 0
+                        }}
+                      >
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          <line x1="18" y1="6" x2="6" y2="18" />
+                          <line x1="6" y1="6" x2="18" y2="18" />
+                        </svg>
+                      </button>
+                    )}
+
                     <button
-                      onClick={() => {
-                        audioManager.playButtonHum();
-                        setTableStage('reading-active');
-                        setIsChronoRunning(true);
-                      }}
-                      title="Keep Reading"
+                      onClick={handleConfirmFinishReading}
+                      title="Save & Return Book"
                       style={{
-                        width: 40,
-                        height: 40,
-                        borderRadius: '50%',
-                        border: '1px solid rgba(255, 248, 240, 0.24)',
-                        background: 'rgba(255, 248, 240, 0.08)',
-                        color: '#e5ddd3',
+                        height: 38,
+                        padding:
+                          timerAlarmTriggered && chronoMode === 'timer' ? '0 15px' : 0,
+                        width:
+                          timerAlarmTriggered && chronoMode === 'timer' ? 'auto' : 40,
+                        borderRadius: 999,
+                        border: '1px solid rgba(255, 248, 240, 0.45)',
+                        background: '#faf5ec',
+                        color: '#181411',
+                        fontSize: 12,
+                        fontWeight: 700,
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
-                        cursor: 'pointer',
-                        padding: 0
+                        gap: 5,
+                        cursor: 'pointer'
                       }}
                     >
                       <svg
                         width="16"
                         height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2.2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <line x1="18" y1="6" x2="6" y2="18" />
-                        <line x1="6" y1="6" x2="18" y2="18" />
-                      </svg>
-                    </button>
-
-                    <button
-                      onClick={handleConfirmFinishReading}
-                      title="Yes, Save & Return Book"
-                      style={{
-                        width: 40,
-                        height: 40,
-                        borderRadius: '50%',
-                        border: '1px solid rgba(255, 248, 240, 0.45)',
-                        background: '#faf5ec',
-                        color: '#181411',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        cursor: 'pointer',
-                        padding: 0
-                      }}
-                    >
-                      <svg
-                        width="17"
-                        height="17"
                         viewBox="0 0 24 24"
                         fill="none"
                         stroke="currentColor"
@@ -3795,6 +4238,7 @@ function MainShelfApp() {
                       >
                         <polyline points="20 6 9 17 4 12" />
                       </svg>
+                      {timerAlarmTriggered && chronoMode === 'timer' && <span>Finish</span>}
                     </button>
                   </div>
                 </div>
@@ -3972,7 +4416,9 @@ function MainShelfApp() {
                         <button
                           onClick={() => {
                             audioManager.playButtonHum();
+                            elapsedSecondsRef.current = 0;
                             setElapsedSeconds(0);
+                            setTimerAlarmTriggered(false);
                             setIsPickingTimerDuration(false);
                             setIsChronoRunning(true);
                           }}
@@ -4054,6 +4500,7 @@ function MainShelfApp() {
                         onClick={() => {
                           audioManager.playButtonHum();
                           setIsChronoRunning(false);
+                          setTimerAlarmTriggered(false);
                           setTableStage('confirm-stop');
                         }}
                         title="Stop Reading"
@@ -4070,14 +4517,14 @@ function MainShelfApp() {
                     </div>
                   )
                 ) : (
-                  /* Stop Confirmation Prompt Below Book */
+                  /* Stop Confirmation / Timer 00:00 Alarm Prompt Below Book */
                   <div
                     style={{
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
-                      gap: 16,
-                      padding: '8px 10px 8px 18px',
+                      gap: 12,
+                      padding: '8px 10px 8px 16px',
                       borderRadius: 999,
                       background: uiPillBg,
                       backdropFilter: 'blur(30px) saturate(200%)',
@@ -4088,71 +4535,117 @@ function MainShelfApp() {
                   >
                     <span
                       style={{
-                        fontSize: 13.5,
+                        fontSize: 13,
                         fontWeight: 600,
                         color: '#faf5ec',
                         whiteSpace: 'nowrap'
                       }}
                     >
-                      Stopped reading?
+                      {timerAlarmTriggered && chronoMode === 'timer'
+                        ? '🔔 Time is up!'
+                        : 'Stopped reading?'}
                     </span>
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      {timerAlarmTriggered && chronoMode === 'timer' ? (
+                        <>
+                          <button
+                            onClick={() => handleExtendReadingTimer(5)}
+                            title="Add 5 minutes"
+                            style={{
+                              height: 38,
+                              padding: '0 11px',
+                              borderRadius: 999,
+                              border: '1px solid rgba(255, 248, 240, 0.24)',
+                              background: 'rgba(255, 248, 240, 0.10)',
+                              color: '#faf5ec',
+                              fontSize: 12,
+                              fontWeight: 600,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            +5m
+                          </button>
+                          <button
+                            onClick={() => handleExtendReadingTimer(10)}
+                            title="Add 10 minutes"
+                            style={{
+                              height: 38,
+                              padding: '0 11px',
+                              borderRadius: 999,
+                              border: '1px solid rgba(255, 248, 240, 0.24)',
+                              background: 'rgba(255, 248, 240, 0.10)',
+                              color: '#faf5ec',
+                              fontSize: 12,
+                              fontWeight: 600,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            +10m
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          onClick={() => {
+                            audioManager.playButtonHum();
+                            setTableStage('reading-active');
+                            setIsChronoRunning(true);
+                          }}
+                          title="Keep Reading"
+                          style={{
+                            width: 42,
+                            height: 42,
+                            borderRadius: '50%',
+                            border: '1px solid rgba(255, 248, 240, 0.22)',
+                            background: 'rgba(255, 248, 240, 0.09)',
+                            color: '#e5ddd3',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            cursor: 'pointer',
+                            padding: 0
+                          }}
+                        >
+                          <svg
+                            width="16"
+                            height="16"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2.2"
+                            strokeLinecap="round"
+                          >
+                            <line x1="18" y1="6" x2="6" y2="18" />
+                            <line x1="6" y1="6" x2="18" y2="18" />
+                          </svg>
+                        </button>
+                      )}
+
                       <button
-                        onClick={() => {
-                          audioManager.playButtonHum();
-                          setTableStage('reading-active');
-                          setIsChronoRunning(true);
-                        }}
-                        title="Keep Reading"
+                        onClick={handleConfirmFinishReading}
+                        title="Save & Return Book"
                         style={{
-                          width: 42,
-                          height: 42,
-                          borderRadius: '50%',
-                          border: '1px solid rgba(255, 248, 240, 0.22)',
-                          background: 'rgba(255, 248, 240, 0.09)',
-                          color: '#e5ddd3',
+                          height: 40,
+                          width:
+                            timerAlarmTriggered && chronoMode === 'timer' ? 'auto' : 42,
+                          padding:
+                            timerAlarmTriggered && chronoMode === 'timer' ? '0 14px' : 0,
+                          borderRadius: 999,
+                          border: '1px solid rgba(255, 248, 240, 0.65)',
+                          background: '#faf5ec',
+                          color: '#181411',
+                          fontSize: 12.5,
+                          fontWeight: 700,
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'center',
-                          cursor: 'pointer',
-                          padding: 0
+                          gap: 5,
+                          cursor: 'pointer'
                         }}
                       >
                         <svg
                           width="16"
                           height="16"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2.2"
-                          strokeLinecap="round"
-                        >
-                          <line x1="18" y1="6" x2="6" y2="18" />
-                          <line x1="6" y1="6" x2="18" y2="18" />
-                        </svg>
-                      </button>
-
-                      <button
-                        onClick={handleConfirmFinishReading}
-                        title="Yes, Save & Return Book"
-                        style={{
-                          width: 42,
-                          height: 42,
-                          borderRadius: '50%',
-                          border: '1px solid rgba(255, 248, 240, 0.65)',
-                          background: '#faf5ec',
-                          color: '#181411',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          cursor: 'pointer',
-                          padding: 0
-                        }}
-                      >
-                        <svg
-                          width="17"
-                          height="17"
                           viewBox="0 0 24 24"
                           fill="none"
                           stroke="currentColor"
@@ -4162,6 +4655,7 @@ function MainShelfApp() {
                         >
                           <polyline points="20 6 9 17 4 12" />
                         </svg>
+                        {timerAlarmTriggered && chronoMode === 'timer' && <span>Finish</span>}
                       </button>
                     </div>
                   </div>
@@ -4235,14 +4729,17 @@ function MainShelfApp() {
 
           {isSettingsOpen && (
             <div
+              className="seamless-glass-scroll"
               onPointerDown={(e) => e.stopPropagation()}
               onTouchStart={(e) => e.stopPropagation()}
               style={{
                 position: 'absolute',
                 bottom: isMobile ? mobileBottomInset(76) : 94,
                 right: isMobile ? 16 : 32,
-                width: isMobile ? 'calc(100% - 32px)' : 290,
-                maxWidth: 300,
+                width: isMobile ? 'calc(100% - 32px)' : 296,
+                maxWidth: 304,
+                maxHeight: isMobile ? 'calc(var(--app-height, 100dvh) - 160px)' : '78vh',
+                overflowY: 'auto',
                 background: 'rgba(22, 19, 17, 0.95)',
                 backdropFilter: 'blur(32px) saturate(210%)',
                 border: uiPillBorder,
@@ -4469,6 +4966,182 @@ function MainShelfApp() {
                     audioManager.setSfxVolume(val);
                   }}
                 />
+              </div>
+
+              {/* Notifications, Timer Alarms & Streak Milestones */}
+              <div
+                style={{
+                  background: 'rgba(255, 248, 240, 0.04)',
+                  border: '1px solid rgba(255, 248, 240, 0.10)',
+                  borderRadius: 12,
+                  padding: '9px 11px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span style={{ fontSize: 12, fontWeight: 600 }}>🔔 Daily Streak Push</span>
+                    {streakStats.currentStreak > 0 && (
+                      <span
+                        style={{
+                          fontSize: 10,
+                          fontWeight: 700,
+                          padding: '1px 6px',
+                          borderRadius: 999,
+                          background: 'rgba(227, 168, 97, 0.18)',
+                          color: '#f0c98e'
+                        }}
+                      >
+                        🔥 {streakStats.currentStreak}d
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    onClick={handleToggleStreakPush}
+                    disabled={isPushBusy}
+                    style={{
+                      padding: '3px 9px',
+                      borderRadius: 999,
+                      border: '1px solid rgba(255, 248, 240, 0.18)',
+                      background: notifPrefs.streakReminderEnabled
+                        ? 'rgba(132, 169, 140, 0.28)'
+                        : 'transparent',
+                      color: notifPrefs.streakReminderEnabled ? '#cce3d1' : '#787067',
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      cursor: isPushBusy ? 'wait' : 'pointer'
+                    }}
+                  >
+                    {isPushBusy ? '…' : notifPrefs.streakReminderEnabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8
+                  }}
+                >
+                  <span style={{ fontSize: 11, color: '#a39a90' }}>Reminder time</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <input
+                      type="time"
+                      value={notifPrefs.reminderTime}
+                      onChange={(e) => {
+                        if (e.target.value) {
+                          handleUpdateNotifPrefs({ reminderTime: e.target.value });
+                        }
+                      }}
+                      style={{
+                        height: 25,
+                        padding: '0 7px',
+                        borderRadius: 7,
+                        border: '1px solid rgba(255, 248, 240, 0.16)',
+                        background: 'rgba(255, 248, 240, 0.07)',
+                        color: '#f5f0e8',
+                        fontSize: 11,
+                        fontFamily: 'inherit',
+                        colorScheme: 'dark'
+                      }}
+                    />
+                    {notifPrefs.streakReminderEnabled && (
+                      <button
+                        onClick={handleSendTestPush}
+                        disabled={isPushBusy}
+                        title="Send test push notification"
+                        style={{
+                          height: 25,
+                          padding: '0 8px',
+                          borderRadius: 7,
+                          border: '1px solid rgba(255, 248, 240, 0.16)',
+                          background: 'rgba(255, 248, 240, 0.08)',
+                          color: '#e6ded3',
+                          fontSize: 10.5,
+                          fontWeight: 600,
+                          cursor: isPushBusy ? 'wait' : 'pointer'
+                        }}
+                      >
+                        Test
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {pushStatusMsg && (
+                  <div
+                    style={{
+                      fontSize: 10,
+                      color: pushStatusMsg.startsWith('✓') ? '#b6dfbf' : '#c9b49f',
+                      lineHeight: 1.3
+                    }}
+                  >
+                    {pushStatusMsg}
+                  </div>
+                )}
+
+                <div
+                  style={{
+                    height: 1,
+                    background: 'rgba(255, 248, 240, 0.08)',
+                    margin: '1px 0'
+                  }}
+                />
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: 11.5, fontWeight: 500, color: '#e6ded3' }}>
+                    ⏱️ Timer 00:00 Alarm
+                  </span>
+                  <button
+                    onClick={() => {
+                      audioManager.playButtonHum();
+                      handleUpdateNotifPrefs({ timerAlarmEnabled: !notifPrefs.timerAlarmEnabled });
+                    }}
+                    style={{
+                      padding: '2.5px 9px',
+                      borderRadius: 999,
+                      border: '1px solid rgba(255, 248, 240, 0.18)',
+                      background: notifPrefs.timerAlarmEnabled
+                        ? 'rgba(132, 169, 140, 0.25)'
+                        : 'transparent',
+                      color: notifPrefs.timerAlarmEnabled ? '#cce3d1' : '#787067',
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    {notifPrefs.timerAlarmEnabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: 11.5, fontWeight: 500, color: '#e6ded3' }}>
+                    🏆 Streak & Goal Alerts
+                  </span>
+                  <button
+                    onClick={() => {
+                      audioManager.playButtonHum();
+                      handleUpdateNotifPrefs({ milestonesEnabled: !notifPrefs.milestonesEnabled });
+                    }}
+                    style={{
+                      padding: '2.5px 9px',
+                      borderRadius: 999,
+                      border: '1px solid rgba(255, 248, 240, 0.18)',
+                      background: notifPrefs.milestonesEnabled
+                        ? 'rgba(132, 169, 140, 0.25)'
+                        : 'transparent',
+                      color: notifPrefs.milestonesEnabled ? '#cce3d1' : '#787067',
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    {notifPrefs.milestonesEnabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
               </div>
 
               {/* Library Backup / Restore & Force Update */}
