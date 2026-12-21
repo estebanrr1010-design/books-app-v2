@@ -18,6 +18,24 @@ import {
 } from './pbrAssets';
 import { BookMesh } from './BookMesh';
 import { getSharedPineBoughTexture } from './festiveSkinUtils';
+import {
+  MAX_FLIP_SHEETS,
+  createArchGuideLineGeometry,
+  createDeformableFlipSheetGeometry,
+  createDeformableFrontCoverGeometry,
+  createRestingTopPageGeometry,
+  createSculptedPageStackGeometry,
+  createSheetArchRibGeometry,
+  getSharedTablePageTextureSet,
+  schedulePrewarmTablePageTextures,
+  updateArchGuideLineGeometry,
+  updateDeformableFlipSheetGeometry,
+  updateDeformableFrontCoverGeometry,
+  updateRestingTopPageGeometry,
+  updateSculptedPageStackGeometry,
+  updateSheetArchRibGeometryFromSheet,
+  type BookOpeningLabSettings
+} from './bookOpeningPhysics';
 
 export type ReadingTableStage =
   | 'idle'
@@ -385,56 +403,6 @@ function getSharedStudyTableAssets() {
   return cachedStudyTableAssets;
 }
 
-// Curved horizontal open-book page lying in XZ with normal pointing strictly +Y (upward).
-function createHorizontalTablePageGeometry(
-  side: 'left' | 'right',
-  pageWidth: number,
-  pageHeight: number
-): THREE.BufferGeometry {
-  const segU = 24;
-  const segV = 8;
-  const positions: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-
-  for (let iv = 0; iv <= segV; iv++) {
-    const v = iv / segV;
-    const z = (v - 0.5) * pageHeight;
-
-    for (let iu = 0; iu <= segU; iu++) {
-      const u = iu / segU;
-      const distFromSpine = side === 'left' ? 1 - u : u;
-      const x = side === 'left' ? distFromSpine * pageWidth : -distFromSpine * pageWidth;
-
-      // Realistic S-arch: steep rise out of the spine gutter, cresting around 42%, settling gently toward the fore-edge!
-      const archCurve =
-        Math.sin(Math.pow(distFromSpine, 0.78) * Math.PI) * 0.082 -
-        Math.pow(distFromSpine, 2.4) * 0.012;
-      positions.push(x, Math.max(0, archCurve), z);
-      uvs.push(u, v);
-    }
-  }
-
-  const rowStride = segU + 1;
-  for (let iv = 0; iv < segV; iv++) {
-    for (let iu = 0; iu < segU; iu++) {
-      const a = iv * rowStride + iu;
-      const b = a + 1;
-      const c = (iv + 1) * rowStride + iu;
-      const d = c + 1;
-      indices.push(a, b, c);
-      indices.push(b, d, c);
-    }
-  }
-
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geom.setIndex(indices);
-  geom.computeVertexNormals();
-  return geom;
-}
-
 // Turned multi-step ogee brass lamp base & flared empire lamp shade LatheGeometries
 function createTurnedLampGeometries() {
   // 1. Stepped turned brass base profile
@@ -470,202 +438,13 @@ function createTurnedLampGeometries() {
   return { baseGeom, shadeGeom };
 }
 
-// High-DPI (1800px) cotton-rag archival cream page texture matched 1:1 to physical 3D pageAspect (pw / ph)
-// so circles, icons & titles are razor-sharp (zero pixelation!), larger on the page, and 100% geometrically round!
-function createTableOpenPageTexture(
-  kind: 'choice-timer' | 'choice-stopwatch' | 'blank-left' | 'blank-right',
-  isInvertedActive: boolean,
-  pageAspect: number
-): THREE.CanvasTexture {
-  const safeAspect = THREE.MathUtils.clamp(pageAspect || 0.7, 0.52, 0.95);
-  const canvasH = 1800;
-  const canvasW = Math.round(canvasH * safeAspect);
-
-  const canvas = document.createElement('canvas');
-  canvas.width = canvasW;
-  canvas.height = canvasH;
-  const ctx = canvas.getContext('2d')!;
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-
-  // Warm archival cotton-rag cream paper base
-  ctx.fillStyle = '#f6efe0';
-  ctx.fillRect(0, 0, canvasW, canvasH);
-
-  // Subtle organic paper fiber speckles & laid-paper horizontal watermark lines
-  let pSeed = kind.length * 9137 + (isInvertedActive ? 71 : 13);
-  const pRand = () => {
-    pSeed = (pSeed * 16807) % 2147483647;
-    return (pSeed - 1) / 2147483646;
-  };
-  for (let y = 8; y < canvasH; y += 13) {
-    ctx.fillStyle = 'rgba(120, 96, 68, 0.018)';
-    ctx.fillRect(0, y, canvasW, 2);
-  }
-  for (let i = 0; i < 1400; i++) {
-    const fx = pRand() * canvasW;
-    const fy = pRand() * canvasH;
-    ctx.fillStyle =
-      pRand() > 0.5 ? 'rgba(115, 90, 62, 0.032)' : 'rgba(255, 252, 245, 0.048)';
-    ctx.fillRect(fx, fy, 3, 3);
-  }
-
-  // Realistic 3D page-roll & spine-gutter shading across the sheet width
-  const isLeftSide = kind === 'choice-timer' || kind === 'blank-left';
-  const pageCurveGrad = isLeftSide
-    ? ctx.createLinearGradient(0, 0, canvasW, 0)
-    : ctx.createLinearGradient(canvasW, 0, 0, 0);
-
-  pageCurveGrad.addColorStop(0.0, 'rgba(68, 50, 32, 0.08)'); // subtle fore-edge deckle roll
-  pageCurveGrad.addColorStop(0.08, 'rgba(68, 50, 32, 0.01)');
-  pageCurveGrad.addColorStop(0.46, 'rgba(255, 252, 244, 0.06)'); // luminous arch crest
-  pageCurveGrad.addColorStop(0.82, 'rgba(56, 40, 24, 0.04)');
-  pageCurveGrad.addColorStop(0.94, 'rgba(44, 30, 18, 0.13)');
-  pageCurveGrad.addColorStop(1.0, 'rgba(32, 21, 12, 0.25)'); // deep spine binding crease
-  ctx.fillStyle = pageCurveGrad;
-  ctx.fillRect(0, 0, canvasW, canvasH);
-
-  // Subtle top/bottom warm paper edge vignette
-  const tbGrad = ctx.createLinearGradient(0, 0, 0, canvasH);
-  tbGrad.addColorStop(0, 'rgba(72, 54, 35, 0.065)');
-  tbGrad.addColorStop(0.07, 'rgba(72, 54, 35, 0)');
-  tbGrad.addColorStop(0.93, 'rgba(72, 54, 35, 0)');
-  tbGrad.addColorStop(1, 'rgba(72, 54, 35, 0.075)');
-  ctx.fillStyle = tbGrad;
-  ctx.fillRect(0, 0, canvasW, canvasH);
-
-  if (kind === 'blank-left' || kind === 'blank-right') {
-    // Delicate classic book margin rule & small roman folio mark so open reading pages feel authentic
-    const marginX = Math.round(canvasW * 0.14);
-    ctx.strokeStyle = 'rgba(94, 75, 54, 0.16)';
-    ctx.lineWidth = 3.0;
-    ctx.beginPath();
-    ctx.moveTo(marginX, 192);
-    ctx.lineTo(canvasW - marginX, 192);
-    ctx.stroke();
-
-    ctx.fillStyle = 'rgba(94, 75, 54, 0.40)';
-    ctx.font = '500 44px "Plus Jakarta Sans", Georgia, serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(kind === 'blank-left' ? 'i' : 'ii', canvasW * 0.5, canvasH - 156);
-  } else {
-    // Larger, high-contrast, razor-sharp 1:1 round circle + bold legible "Timer" / "Stopwatch" title!
-    const cx = isLeftSide ? canvasW * 0.475 : canvasW * 0.525;
-    const cy = canvasH * 0.445;
-    const baseR = Math.round(Math.min(canvasW * 0.34, 415));
-    const radius = isInvertedActive ? baseR + 10 : baseR;
-
-    ctx.save();
-    if (isInvertedActive) {
-      ctx.shadowColor = 'rgba(20, 16, 13, 0.28)';
-      ctx.shadowBlur = 46;
-      ctx.shadowOffsetY = 14;
-    }
-
-    ctx.beginPath();
-    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-    ctx.fillStyle = isInvertedActive ? '#151210' : '#fdfbf5';
-    ctx.fill();
-
-    ctx.shadowColor = 'transparent';
-    ctx.lineWidth = 10.5;
-    ctx.strokeStyle = '#151210';
-    ctx.stroke();
-    ctx.restore();
-
-    // Large, crisp vector emblem centered inside the round circle
-    const iconScale = baseR / 96;
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.scale(iconScale, iconScale);
-    const fg = isInvertedActive ? '#fdfaf3' : '#151210';
-    ctx.strokeStyle = fg;
-    ctx.fillStyle = fg;
-    ctx.lineWidth = 4.8;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-
-    if (kind === 'choice-timer') {
-      // Crisp Hourglass Logo
-      ctx.beginPath();
-      ctx.moveTo(-34, -40);
-      ctx.lineTo(34, -40);
-      ctx.moveTo(-34, 40);
-      ctx.lineTo(34, 40);
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.moveTo(-28, -40);
-      ctx.bezierCurveTo(-28, -11, -5, -5, 0, 0);
-      ctx.bezierCurveTo(5, 5, 28, 11, 28, 40);
-      ctx.moveTo(28, -40);
-      ctx.bezierCurveTo(28, -11, 5, -5, 0, 0);
-      ctx.bezierCurveTo(-5, 5, -28, 11, -28, 40);
-      ctx.stroke();
-
-      ctx.globalAlpha = isInvertedActive ? 0.92 : 0.80;
-      ctx.beginPath();
-      ctx.moveTo(-21, 35);
-      ctx.quadraticCurveTo(0, 18, 21, 35);
-      ctx.closePath();
-      ctx.fill();
-    } else {
-      // Crisp Mechanical Stopwatch Logo
-      ctx.beginPath();
-      ctx.arc(0, 5, 39, 0, Math.PI * 2);
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.moveTo(0, -34);
-      ctx.lineTo(0, -47);
-      ctx.moveTo(-13, -47);
-      ctx.lineTo(13, -47);
-      ctx.moveTo(27, -22);
-      ctx.lineTo(37, -32);
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.moveTo(0, 5);
-      ctx.lineTo(0, -20);
-      ctx.moveTo(0, 5);
-      ctx.lineTo(18, 15);
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.arc(0, 5, 4.4, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
-
-    // Bold, large, crystal-clear Editorial Title ("Timer" / "Stopwatch") beneath the circle!
-    ctx.save();
-    ctx.fillStyle = '#151210';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    ctx.font = '700 94px "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif';
-    ctx.fillText(
-      kind === 'choice-timer' ? 'Timer' : 'Stopwatch',
-      cx,
-      cy + baseR + 68
-    );
-    ctx.restore();
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.minFilter = THREE.LinearMipmapLinearFilter;
-  tex.magFilter = THREE.LinearFilter;
-  tex.anisotropy = 16;
-  tex.needsUpdate = true;
-  return tex;
-}
-
 export const ReadingTableDirector = React.memo(function ReadingTableDirector({
   session,
   stage,
   totalShelves,
   neutralCamZ = 9.94,
   isFestive = false,
+  labSettings,
   themeProgressRef,
   controlsRef,
   onFlightToTableComplete,
@@ -677,6 +456,7 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
   totalShelves: number;
   neutralCamZ?: number;
   isFestive?: boolean;
+  labSettings?: BookOpeningLabSettings;
   themeProgressRef: React.MutableRefObject<number>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   controlsRef: React.RefObject<any>;
@@ -684,6 +464,9 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
   onSelectMode: (mode: ChronometerMode) => void;
   onFlightToShelfComplete: () => void;
 }) {
+  useEffect(() => {
+    schedulePrewarmTablePageTextures();
+  }, []);
   const studyAssets = useMemo(() => getSharedStudyTableAssets(), []);
   const floorAssets = useMemo(() => getSharedFloorAssets(), []);
   const woodAssets = useMemo(() => getSharedWoodAssets(), []);
@@ -881,18 +664,22 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
     };
   }, [tableMats]);
 
-  const lampSpotRef = useRef<THREE.SpotLight>(null!);
-  const lampSpotTargetRef = useRef<THREE.Object3D>(null!);
   const lampFillPointRef = useRef<THREE.PointLight>(null!);
-  const lampBrassBounceRef = useRef<THREE.PointLight>(null!);
   const studyWallFillRef = useRef<THREE.PointLight>(null!);
   const studyBackdropGroupRef = useRef<THREE.Group>(null!);
   const flyingBookWrapRef = useRef<THREE.Group>(null!);
   const tableOpenBookGroupRef = useRef<THREE.Group>(null!);
-  const leftOpenWingRef = useRef<THREE.Group>(null!);
-  const rightOpenWingRef = useRef<THREE.Group>(null!);
-  const leftArchGroupRef = useRef<THREE.Group>(null!);
-  const rightArchGroupRef = useRef<THREE.Group>(null!);
+  const leftStackMeshRef = useRef<THREE.Mesh>(null!);
+  const rightStackMeshRef = useRef<THREE.Mesh>(null!);
+  const leftTopPageMeshRef = useRef<THREE.Mesh>(null!);
+  const rightTopPageMeshRef = useRef<THREE.Mesh>(null!);
+  const leftEndpaperMeshRef = useRef<THREE.Mesh>(null!);
+  const rightEndpaperMeshRef = useRef<THREE.Mesh>(null!);
+  const spineBackstripMeshRef = useRef<THREE.Group>(null!);
+  const paperbackSpineStripRef = useRef<THREE.Mesh>(null!);
+  const flipSheetMeshRefs = useRef<Array<THREE.Mesh | null>>([]);
+  const archGuideLinesRef = useRef<THREE.LineSegments>(null!);
+  const sheetRibLineRefs = useRef<Array<THREE.LineSegments | null>>([]);
   const ribbonMeshRef = useRef<THREE.Mesh>(null!);
   const dummyPointerRef = useRef({ x: 0, y: 0 });
   const lookMat = useMemo(() => new THREE.Matrix4(), []);
@@ -916,94 +703,108 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
     };
   }, [stage]);
 
-  useEffect(() => {
-    if (lampSpotRef.current && lampSpotTargetRef.current) {
-      lampSpotRef.current.target = lampSpotTargetRef.current;
-    }
-  }, []);
-
   const activeBook = session?.book ?? null;
+  const bindingOverride = labSettings?.bindingOverride ?? 'auto';
+
   const bookSpec = useMemo(() => {
     if (!activeBook) return null;
     const dim = getBookDimensions(activeBook);
+    const isHardcover =
+      bindingOverride === 'paperback'
+        ? false
+        : bindingOverride === 'hardcover'
+        ? true
+        : dim.isHardcover;
+
     const pageW = Math.max(1.18, dim.depth * 0.86);
     const pageH = Math.max(1.72, dim.height * 0.86);
-    const stackThick = Math.max(0.052, dim.thickness * 0.42);
+    const stackThick = Math.max(0.048, dim.thickness * 0.42);
+    const coverThick = isHardcover ? 0.030 : 0.0085;
+    // Paperbacks have flush-cut card covers; Hardcovers have classic overhanging board squares!
+    const coverW = isHardcover ? pageW + 0.068 : pageW + 0.004;
+    const coverH = isHardcover ? pageH + 0.105 : pageH + 0.006;
+
     const spineColor = activeBook.extractedColor || activeBook.color || '#4a372c';
     const foil = getFoilColors(spineColor, activeBook.foilStyle || 'auto');
 
     return {
       dim,
+      isHardcover,
       pageW,
       pageH,
-      pageAspect: (pageW - 0.012) / (pageH - 0.012),
-      coverW: pageW + 0.085,
-      coverH: pageH + 0.125,
+      coverW,
+      coverH,
+      coverThick,
       stackThick,
       spineColor,
       ribbonColor: foil.isMetallic ? '#a8383b' : '#7b5b3e',
       zeroBookOffsetY: -(-1.25 + SHELF_THICKNESS / 2 + dim.height / 2)
     };
-  }, [activeBook]);
+  }, [activeBook, bindingOverride]);
 
   const openTableGeoms = useMemo(() => {
-    const pw = (bookSpec?.pageW ?? 1.30) - 0.012;
-    const ph = (bookSpec?.pageH ?? 1.88) - 0.012;
+    const frontCover = createDeformableFrontCoverGeometry();
+    const leftStack = createSculptedPageStackGeometry('left');
+    const rightStack = createSculptedPageStackGeometry('right');
+    const leftPage = createRestingTopPageGeometry();
+    const rightPage = createRestingTopPageGeometry();
+    const flipSheets = Array.from({ length: MAX_FLIP_SHEETS }, () =>
+      createDeformableFlipSheetGeometry()
+    );
+    const archGuide = createArchGuideLineGeometry();
+    const sheetRibs = Array.from({ length: MAX_FLIP_SHEETS }, () =>
+      createSheetArchRibGeometry()
+    );
+
     return {
-      leftPage: createHorizontalTablePageGeometry('left', pw, ph),
-      rightPage: createHorizontalTablePageGeometry('right', pw, ph)
+      frontCover,
+      leftStack,
+      rightStack,
+      leftPage,
+      rightPage,
+      flipSheets,
+      archGuide,
+      sheetRibs,
+      dispose: () => {
+        frontCover.dispose();
+        leftStack.dispose();
+        rightStack.dispose();
+        leftPage.dispose();
+        rightPage.dispose();
+        flipSheets.forEach((g) => g.dispose());
+        archGuide.dispose();
+        sheetRibs.forEach((g) => g.dispose());
+      }
     };
-  }, [bookSpec?.pageW, bookSpec?.pageH]);
+  }, []);
 
   useEffect(() => {
     return () => {
-      openTableGeoms.leftPage.dispose();
-      openTableGeoms.rightPage.dispose();
+      openTableGeoms.dispose();
     };
   }, [openTableGeoms]);
 
-  const targetPageAspect = bookSpec?.pageAspect ?? 0.69;
-
-  const pageTextures = useMemo(() => {
-    const timerNormal = createTableOpenPageTexture('choice-timer', false, targetPageAspect);
-    const timerActive = createTableOpenPageTexture('choice-timer', true, targetPageAspect);
-    const stopwatchNormal = createTableOpenPageTexture('choice-stopwatch', false, targetPageAspect);
-    const stopwatchActive = createTableOpenPageTexture('choice-stopwatch', true, targetPageAspect);
-    const blankLeft = createTableOpenPageTexture('blank-left', false, targetPageAspect);
-    const blankRight = createTableOpenPageTexture('blank-right', false, targetPageAspect);
-
-    return {
-      timerNormal,
-      timerActive,
-      stopwatchNormal,
-      stopwatchActive,
-      blankLeft,
-      blankRight,
-      dispose: () => {
-        timerNormal.dispose();
-        timerActive.dispose();
-        stopwatchNormal.dispose();
-        stopwatchActive.dispose();
-        blankLeft.dispose();
-        blankRight.dispose();
-      }
-    };
-  }, [targetPageAspect]);
-
-  useEffect(() => {
-    return () => {
-      pageTextures.dispose();
-    };
-  }, [pageTextures]);
+  // Pre-warmed module-cached textures (0.0ms on Timer click!)
+  const pageTextures = useMemo(() => getSharedTablePageTextureSet(), []);
 
   const openBookMats = useMemo(() => {
     const coverColor = bookSpec?.spineColor ?? '#4a372c';
+    const isHard = bookSpec?.isHardcover ?? true;
+
     const coverBoardMat = new THREE.MeshStandardMaterial({
       color: coverColor,
       bumpMap: paperBump,
-      bumpScale: 0.008,
-      roughness: 0.54,
-      metalness: 0.04
+      bumpScale: isHard ? 0.009 : 0.004,
+      roughness: isHard ? 0.56 : 0.36,
+      metalness: 0.03
+    });
+
+    const innerCoverMat = new THREE.MeshStandardMaterial({
+      color: isHard ? '#ece3d2' : '#f2ede2',
+      bumpMap: paperBump,
+      bumpScale: 0.005,
+      roughness: 0.86,
+      metalness: 0.0
     });
 
     const endpaperTrimMat = new THREE.MeshStandardMaterial({
@@ -1013,7 +814,6 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       roughness: 0.88
     });
 
-    // Realistic horizontal stacked paper-sheet edges!
     const pageEdgeMat = new THREE.MeshStandardMaterial({
       map: studyAssets.horizPagesMap,
       bumpMap: studyAssets.horizPagesBump,
@@ -1039,7 +839,8 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       bumpMap: paperBump,
       bumpScale: 0.006,
       roughness: 0.88,
-      metalness: 0.0
+      metalness: 0.0,
+      vertexColors: true
     });
 
     const rightSurfaceMat = new THREE.MeshStandardMaterial({
@@ -1047,7 +848,52 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       bumpMap: paperBump,
       bumpScale: 0.006,
       roughness: 0.88,
-      metalness: 0.0
+      metalness: 0.0,
+      vertexColors: true
+    });
+
+    const riffleVersoFrontMat = new THREE.MeshStandardMaterial({
+      map: pageTextures.rifflePage,
+      bumpMap: paperBump,
+      bumpScale: 0.005,
+      roughness: 0.86,
+      metalness: 0.0,
+      vertexColors: true,
+      side: THREE.FrontSide
+    });
+
+    const riffleRectoBackMat = new THREE.MeshStandardMaterial({
+      map: pageTextures.rifflePage,
+      bumpMap: paperBump,
+      bumpScale: 0.005,
+      roughness: 0.86,
+      metalness: 0.0,
+      vertexColors: true,
+      side: THREE.BackSide
+    });
+
+    const finalVersoFrontMat = new THREE.MeshStandardMaterial({
+      map: pageTextures.timerNormal,
+      bumpMap: paperBump,
+      bumpScale: 0.005,
+      roughness: 0.86,
+      metalness: 0.0,
+      vertexColors: true,
+      side: THREE.FrontSide
+    });
+
+    const archGuideLineMat = new THREE.LineBasicMaterial({
+      color: '#eab66a',
+      transparent: true,
+      opacity: 0.56,
+      depthWrite: false
+    });
+
+    const sheetRibLineMat = new THREE.LineBasicMaterial({
+      color: '#a5e8b6',
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false
     });
 
     const coverSrc = activeBook ? getInstantCoverSrc(activeBook) : '';
@@ -1067,24 +913,45 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
 
     return {
       coverBoardMat,
+      innerCoverMat,
+      frontCoverMultiMat: [coverBoardMat, innerCoverMat],
       endpaperTrimMat,
       pageEdgeMat,
       headbandMat,
       ribbonMat,
       leftSurfaceMat,
       rightSurfaceMat,
+      finalVersoFrontMat,
+      riffleSheetMultiMat: [riffleVersoFrontMat, riffleRectoBackMat],
+      finalFlipSheetMultiMat: [finalVersoFrontMat, riffleRectoBackMat],
+      archGuideLineMat,
+      sheetRibLineMat,
       dispose: () => {
         coverBoardMat.map?.dispose();
         coverBoardMat.dispose();
+        innerCoverMat.dispose();
         endpaperTrimMat.dispose();
         pageEdgeMat.dispose();
         headbandMat.dispose();
         ribbonMat.dispose();
         leftSurfaceMat.dispose();
         rightSurfaceMat.dispose();
+        riffleVersoFrontMat.dispose();
+        riffleRectoBackMat.dispose();
+        finalVersoFrontMat.dispose();
+        archGuideLineMat.dispose();
+        sheetRibLineMat.dispose();
       }
     };
-  }, [bookSpec?.spineColor, bookSpec?.ribbonColor, activeBook, paperBump, studyAssets, pageTextures]);
+  }, [
+    bookSpec?.spineColor,
+    bookSpec?.ribbonColor,
+    bookSpec?.isHardcover,
+    activeBook,
+    paperBump,
+    studyAssets,
+    pageTextures
+  ]);
 
   useEffect(() => {
     return () => {
@@ -1092,22 +959,10 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
     };
   }, [openBookMats]);
 
+  const activeChoiceHighlightRef = useRef<'timer' | 'stopwatch' | null>(null);
   useEffect(() => {
-    const isChoiceStage = stage === 'choosing-mode' || stage === 'flying-to-table';
-    openBookMats.leftSurfaceMat.map = isChoiceStage
-      ? activeChoiceHighlight === 'timer'
-        ? pageTextures.timerActive
-        : pageTextures.timerNormal
-      : pageTextures.blankLeft;
-    openBookMats.leftSurfaceMat.needsUpdate = true;
-
-    openBookMats.rightSurfaceMat.map = isChoiceStage
-      ? activeChoiceHighlight === 'stopwatch'
-        ? pageTextures.stopwatchActive
-        : pageTextures.stopwatchNormal
-      : pageTextures.blankRight;
-    openBookMats.rightSurfaceMat.needsUpdate = true;
-  }, [stage, activeChoiceHighlight, openBookMats, pageTextures]);
+    activeChoiceHighlightRef.current = activeChoiceHighlight;
+  }, [activeChoiceHighlight]);
 
   const triggerChoiceSelection = (mode: ChronometerMode) => {
     if (stage !== 'choosing-mode' || pressedChoice !== null) return;
@@ -1124,14 +979,23 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
   };
 
   const stageElapsedRef = useRef(0);
+  const camTransitionElapsedRef = useRef(0);
   const prevStageRef = useRef<ReadingTableStage>('idle');
   const prevSessionIdRef = useRef<number>(-1);
-  const openSpreadProgressRef = useRef(0);
+  const prevCamPresetRef = useRef<string>('default');
+  const prevReplayNonceRef = useRef<number>(0);
+  const openTimelineRef = useRef(0);
+  const openTargetRef = useRef(1);
+  const lastPoseGeomKeyRef = useRef<string>('');
+  const sheetProgressScratchRef = useRef<Float32Array>(new Float32Array(MAX_FLIP_SHEETS));
+  const sheetRustleMaskRef = useRef<number>(0);
+  const lastRustleTimeRef = useRef<number>(0);
   const completedToTableRef = useRef(false);
   const completedToShelfRef = useRef(false);
   const playedLandingThumpRef = useRef(false);
   const playedOpenRustleRef = useRef(false);
   const lastThemeRef = useRef(-1);
+  const lastStageActiveRef = useRef<boolean>(false);
 
   const p0Vec = useMemo(() => new THREE.Vector3(), []);
   const p1Vec = useMemo(() => new THREE.Vector3(), []);
@@ -1174,36 +1038,326 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
     }
   }, [session, stage]);
 
-  const applyZeroClippingBookOpenPose = (openP: number, stackThick: number) => {
-    const clampedP = THREE.MathUtils.clamp(openP, 0, 1);
-    const archScale = THREE.MathUtils.lerp(0.005, 1.0, smoothstepRange(0.48, 1.0, clampedP));
+  const applyRealisticBookOpeningPose = (
+    timelineU: number,
+    currentStage: ReadingTableStage
+  ) => {
+    if (!bookSpec) return;
+    const u = THREE.MathUtils.clamp(timelineU, 0, 1);
 
-    if (leftOpenWingRef.current) {
-      const hingeY = THREE.MathUtils.lerp(0.050 + stackThick * 2.1, 0.016, clampedP);
-      leftOpenWingRef.current.position.set(0, hingeY, 0);
-      leftOpenWingRef.current.rotation.z = THREE.MathUtils.lerp(Math.PI, 0, clampedP);
+    const N = THREE.MathUtils.clamp(
+      Math.round(labSettings?.flipPageCount ?? 5),
+      2,
+      MAX_FLIP_SHEETS
+    );
+    const style = labSettings?.stylePreset ?? 'rigid-arch';
+    const pageRigidity = THREE.MathUtils.clamp(labSettings?.pageRigidity ?? 0.0, 0, 1);
+    const archHeight = THREE.MathUtils.clamp(labSettings?.archHeight ?? 0.75, 0.75, 1.45);
+    const showViz = Boolean(labSettings?.enabled && labSettings?.showArchVisualizer);
+
+    // 1. Front cover swings open along its circular spine arch
+    const coverEndU =
+      style === 'rigid-arch' ? 0.42 : style === 'crisp-fan' ? 0.40 : 0.46;
+    const coverP = THREE.MathUtils.clamp(u / coverEndU, 0, 1);
+
+    // 2. Wide radial peacock-fan stagger so multiple rigid pages arch simultaneously above the spine!
+    const firstSheetStart = 0.08;
+    const sheetWin =
+      style === 'rigid-arch' ? 0.60 : style === 'crisp-fan' ? 0.54 : 0.45;
+    const staggerSpan = Math.max(0.001, 1.0 - firstSheetStart - sheetWin);
+
+    const sheetP = sheetProgressScratchRef.current;
+    let departedSum = 0;
+    let arrivedSum = 0;
+    let rightOverhangSpan = 0;
+    let rightOverhangShadow = 0;
+    let leftOverhangSpan = 0;
+    let leftOverhangShadow = 0;
+
+    if (coverP > 0.01 && coverP < 0.99) {
+      const covAng = Math.PI * (1 - coverP);
+      const covCos = Math.cos(covAng);
+      const covAir = Math.sin(coverP * Math.PI);
+      if (covCos < 0) {
+        rightOverhangSpan = Math.max(rightOverhangSpan, -covCos);
+        rightOverhangShadow = Math.max(rightOverhangShadow, covAir * 0.8);
+      } else {
+        leftOverhangSpan = Math.max(leftOverhangSpan, covCos);
+        leftOverhangShadow = Math.max(leftOverhangShadow, covAir * 0.8);
+      }
     }
-    if (rightOpenWingRef.current) {
-      rightOpenWingRef.current.rotation.z = 0;
+
+    for (let i = 0; i < N; i++) {
+      const frac = N > 1 ? i / (N - 1) : 0;
+      const organicFrac = Math.pow(frac, style === 'breeze-riffle' ? 0.92 : 1.0);
+      const startU = firstSheetStart + organicFrac * staggerSpan;
+      const rawP = (u - startU) / sheetWin;
+      const clampedP = THREE.MathUtils.clamp(rawP, 0, 1);
+      sheetP[i] = clampedP;
+
+      departedSum += smoothstepRange(0.01, 0.35, clampedP);
+      arrivedSum += smoothstepRange(0.72, 0.99, clampedP);
+
+      if (clampedP > 0.005 && clampedP < 0.995) {
+        const ang = Math.PI * (1 - clampedP);
+        const c = Math.cos(ang);
+        const sAir = Math.sin(clampedP * Math.PI);
+        if (c < 0) {
+          rightOverhangSpan = Math.max(rightOverhangSpan, -c);
+          rightOverhangShadow = Math.max(rightOverhangShadow, sAir);
+        } else {
+          leftOverhangSpan = Math.max(leftOverhangSpan, c);
+          leftOverhangShadow = Math.max(leftOverhangShadow, sAir);
+        }
+      }
+
+      // Gentle staggered paper-turn audio rustles (throttled >= 185ms so it sounds natural)
+      if (rawP > 0.06 && rawP < 0.86 && labSettings?.manualScrubU == null) {
+        const bit = 1 << i;
+        if ((sheetRustleMaskRef.current & bit) === 0) {
+          sheetRustleMaskRef.current |= bit;
+          const now = performance.now();
+          if (now - lastRustleTimeRef.current > 185) {
+            lastRustleTimeRef.current = now;
+            audioManager.playPageTurn();
+          }
+        }
+      }
     }
-    if (leftArchGroupRef.current) {
-      leftArchGroupRef.current.scale.set(1, archScale, 1);
+
+    const departedFrac = departedSum / N;
+    const arrivedFrac = arrivedSum / N;
+
+    // 4. Seamless page texture reveal synchronized with the final flipping sheet (N - 1)
+    const isChoiceView = currentStage === 'choosing-mode';
+    const highlight = activeChoiceHighlightRef.current;
+    const targetLeftFinalTex = isChoiceView
+      ? highlight === 'timer'
+        ? pageTextures.timerActive
+        : pageTextures.timerNormal
+      : pageTextures.blankLeft;
+    const targetRightFinalTex = isChoiceView
+      ? highlight === 'stopwatch'
+        ? pageTextures.stopwatchActive
+        : pageTextures.stopwatchNormal
+      : pageTextures.blankRight;
+
+    const lastSheetP = sheetP[N - 1] ?? 1;
+    openBookMats.finalVersoFrontMat.map = targetLeftFinalTex;
+    openBookMats.leftSurfaceMat.map =
+      lastSheetP >= 0.985 ? targetLeftFinalTex : pageTextures.rifflePage;
+    openBookMats.rightSurfaceMat.map =
+      lastSheetP > 0.015 ? targetRightFinalTex : pageTextures.rifflePage;
+
+    // Skip vertex deformation & normal recomputation when the book has completely settled (0.00ms steady-state CPU!)
+    const poseGeomKey = `${session?.sessionId ?? 0}:${activeBook?.id ?? 0}:${bookSpec.isHardcover ? 'H' : 'P'}:${bookSpec.pageW.toFixed(3)}:${bookSpec.stackThick.toFixed(3)}:${N}:${style}:${pageRigidity.toFixed(3)}:${archHeight.toFixed(3)}:${showViz ? 'V1' : 'V0'}:${u.toFixed(4)}`;
+    if (poseGeomKey === lastPoseGeomKeyRef.current) {
+      return;
     }
-    if (rightArchGroupRef.current) {
-      rightArchGroupRef.current.scale.set(1, archScale, 1);
+    lastPoseGeomKeyRef.current = poseGeomKey;
+
+    // 3. Dynamic curved page-stack transfer & S-arch swell (zero rectangular blocks!)
+    const fullStack = bookSpec.stackThick;
+    const rightStackThick = THREE.MathUtils.lerp(fullStack * 1.92, fullStack * 1.02, departedFrac);
+    const leftStackThick = THREE.MathUtils.lerp(0.004, fullStack * 0.98, arrivedFrac);
+
+    const maxArch =
+      (bookSpec.isHardcover ? 0.072 : 0.085) * THREE.MathUtils.clamp(archHeight, 0.8, 1.25);
+    const rightSplayT = smoothstepRange(0.10, 0.86, u);
+    const leftSplayT = smoothstepRange(0.04, 1.0, arrivedFrac);
+
+    const rightArchAmp = THREE.MathUtils.lerp(0.003, maxArch, rightSplayT);
+    const leftArchAmp = THREE.MathUtils.lerp(0.003, maxArch, leftSplayT);
+    const rightFanSlant = THREE.MathUtils.lerp(0.02, 0.28, rightSplayT);
+    const leftFanSlant = THREE.MathUtils.lerp(0.04, 0.28, leftSplayT);
+
+    const rightBaseY = bookSpec.coverThick;
+    const leftBaseY = bookSpec.coverThick;
+
+    const closedSpineTopY =
+      rightBaseY + fullStack * 1.92 + 0.008 + bookSpec.coverThick * 0.5;
+    const openRestTopY = bookSpec.coverThick * 0.5;
+
+    updateDeformableFrontCoverGeometry(
+      openTableGeoms.frontCover,
+      bookSpec.coverW,
+      bookSpec.coverH,
+      bookSpec.coverThick,
+      coverP,
+      closedSpineTopY,
+      openRestTopY,
+      bookSpec.isHardcover,
+      pageRigidity,
+      archHeight
+    );
+
+    updateSculptedPageStackGeometry(
+      openTableGeoms.rightStack,
+      'right',
+      bookSpec.pageW,
+      bookSpec.pageH,
+      rightStackThick,
+      rightArchAmp,
+      rightFanSlant
+    );
+    updateRestingTopPageGeometry(
+      openTableGeoms.rightPage,
+      'right',
+      bookSpec.pageW,
+      bookSpec.pageH,
+      rightBaseY,
+      rightStackThick,
+      rightArchAmp,
+      rightFanSlant,
+      rightOverhangSpan,
+      rightOverhangShadow
+    );
+
+    const showLeftPages = arrivedFrac > 0.015 && coverP > 0.68;
+    if (leftStackMeshRef.current) {
+      leftStackMeshRef.current.visible = showLeftPages;
+    }
+    if (leftTopPageMeshRef.current) {
+      leftTopPageMeshRef.current.visible = showLeftPages;
+    }
+
+    if (showLeftPages) {
+      updateSculptedPageStackGeometry(
+        openTableGeoms.leftStack,
+        'left',
+        bookSpec.pageW,
+        bookSpec.pageH,
+        leftStackThick,
+        leftArchAmp,
+        leftFanSlant
+      );
+      updateRestingTopPageGeometry(
+        openTableGeoms.leftPage,
+        'left',
+        bookSpec.pageW,
+        bookSpec.pageH,
+        leftBaseY,
+        leftStackThick,
+        leftArchAmp,
+        leftFanSlant,
+        leftOverhangSpan,
+        leftOverhangShadow
+      );
+    }
+
+    // Update 3D semicircular radial arch guide above the spine when Arch Visualizer is ON!
+    if (archGuideLinesRef.current) {
+      archGuideLinesRef.current.visible = showViz;
+      if (showViz) {
+        const pivotY = rightBaseY + rightStackThick * 0.34 + 0.018;
+        updateArchGuideLineGeometry(
+          openTableGeoms.archGuide,
+          bookSpec.pageW,
+          bookSpec.pageH,
+          pivotY,
+          archHeight
+        );
+      }
+    }
+
+    // 5. Update 3D radial-arch flipping sheets & live glowing arch ribs (0 .. MAX_FLIP_SHEETS - 1)
+    for (let i = 0; i < MAX_FLIP_SHEETS; i++) {
+      const mesh = flipSheetMeshRefs.current[i];
+      const ribLine = sheetRibLineRefs.current[i];
+      if (!mesh) continue;
+      if (i >= N) {
+        mesh.visible = false;
+        if (ribLine) ribLine.visible = false;
+        continue;
+      }
+
+      const p = sheetP[i];
+      const isInFlight = p > 0.003 && p < 0.996;
+      mesh.visible = isInFlight;
+      if (!isInFlight) {
+        if (ribLine) ribLine.visible = false;
+        continue;
+      }
+
+      mesh.material =
+        i === N - 1 ? openBookMats.finalFlipSheetMultiMat : openBookMats.riffleSheetMultiMat;
+
+      updateDeformableFlipSheetGeometry(
+        openTableGeoms.flipSheets[i],
+        bookSpec.pageW,
+        bookSpec.pageH,
+        p,
+        rightBaseY,
+        rightStackThick,
+        rightArchAmp,
+        leftBaseY,
+        Math.max(0.004, leftStackThick),
+        leftArchAmp,
+        rightFanSlant,
+        pageRigidity,
+        archHeight,
+        N - 1 - i
+      );
+
+      if (ribLine) {
+        ribLine.visible = showViz;
+        if (showViz) {
+          updateSheetArchRibGeometryFromSheet(
+            openTableGeoms.sheetRibs[i],
+            openTableGeoms.flipSheets[i]
+          );
+        }
+      }
+    }
+
+    // 6. Hardcover vs Paperback spine, pastedowns & ribbon details
+    if (leftEndpaperMeshRef.current) {
+      leftEndpaperMeshRef.current.visible = bookSpec.isHardcover && coverP > 0.95;
+    }
+    if (rightEndpaperMeshRef.current) {
+      rightEndpaperMeshRef.current.visible = bookSpec.isHardcover;
+    }
+    if (spineBackstripMeshRef.current) {
+      spineBackstripMeshRef.current.visible = bookSpec.isHardcover;
+    }
+    if (paperbackSpineStripRef.current) {
+      paperbackSpineStripRef.current.visible = !bookSpec.isHardcover;
+      const closedMidY = (closedSpineTopY + bookSpec.coverThick * 0.5) * 0.5;
+      const closedSpanH = Math.max(bookSpec.coverThick, closedSpineTopY);
+      const splayT = smootherstep01(coverP);
+      paperbackSpineStripRef.current.position.set(
+        THREE.MathUtils.lerp(0.005, 0, splayT),
+        THREE.MathUtils.lerp(closedMidY, bookSpec.coverThick * 0.5, splayT),
+        0
+      );
+      paperbackSpineStripRef.current.scale.set(
+        THREE.MathUtils.lerp(0.35, 1.0, splayT),
+        THREE.MathUtils.lerp(closedSpanH / Math.max(0.002, bookSpec.coverThick), 1.0, splayT),
+        1
+      );
     }
     if (ribbonMeshRef.current) {
-      ribbonMeshRef.current.visible = clampedP > 0.58;
+      ribbonMeshRef.current.visible = bookSpec.isHardcover && u > 0.78;
+      if (ribbonMeshRef.current.visible) {
+        const gutterY =
+          rightBaseY + Math.min(leftStackThick, rightStackThick) * 0.42 + 0.014;
+        ribbonMeshRef.current.position.y = gutterY;
+      }
     }
   };
 
   useFrame(({ camera, size }, delta) => {
     const dt = Math.min(delta, 0.05);
     const tp = themeProgressRef.current;
+    const isActive = stage !== 'idle';
 
-    // 1. Update Reading Table & Multi-Layer Study Lamp materials when theme shifts
-    if (Math.abs(tp - lastThemeRef.current) > 0.0005) {
+    // 1. Update Reading Table & Study Lamp materials + constant-count lights (0 shader recompile on Timer click!)
+    if (
+      Math.abs(tp - lastThemeRef.current) > 0.0005 ||
+      isActive !== lastStageActiveRef.current
+    ) {
       lastThemeRef.current = tp;
+      lastStageActiveRef.current = isActive;
       tableMats.tableWood.color.lerpColors(DARK_TABLE_WOOD, LIGHT_TABLE_WOOD, tp);
       tableMats.tableTrim.color.lerpColors(DARK_TABLE_TRIM, LIGHT_TABLE_TRIM, tp);
       tableMats.blotterMat.color.lerpColors(DARK_BLOTTER, LIGHT_BLOTTER, tp);
@@ -1216,42 +1370,47 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       tableMats.lampShadeMat.emissiveIntensity = 0.56 * lampOnFactor;
       tableMats.lampInnerLinerMat.emissiveIntensity = 0.90 * lampOnFactor;
       tableMats.lampBulbMat.color.lerpColors(LAMP_BULB_OFF, LAMP_BULB_ON, lampOnFactor);
-      tableMats.lampPoolMat.opacity = 0.48 * lampOnFactor;
+      tableMats.lampPoolMat.opacity = 0.52 * lampOnFactor;
       tableMats.festiveBulbMat.color.lerpColors(STUDY_BULB_OFF, STUDY_BULB_LIT, lampOnFactor);
       tableMats.festiveBulbMat.emissiveIntensity = 1.75 * lampOnFactor;
       tableMats.festiveHaloMat.opacity = 0.56 * lampOnFactor;
       tableMats.festiveHaloMat.visible = tableMats.festiveHaloMat.opacity > 0.01;
 
-      if (lampSpotRef.current) {
-        lampSpotRef.current.intensity = 6.2 * lampOnFactor;
-      }
       if (lampFillPointRef.current) {
-        lampFillPointRef.current.intensity = 1.45 * lampOnFactor;
-      }
-      if (lampBrassBounceRef.current) {
-        lampBrassBounceRef.current.intensity = 0.95 * lampOnFactor;
+        lampFillPointRef.current.intensity = isActive ? 3.85 * lampOnFactor : 0;
       }
       if (studyWallFillRef.current) {
-        studyWallFillRef.current.intensity = THREE.MathUtils.lerp(2.2, 3.1, tp);
+        studyWallFillRef.current.intensity = isActive
+          ? THREE.MathUtils.lerp(2.25, 3.15, tp)
+          : 0;
       }
     }
 
     if (studyBackdropGroupRef.current) {
-      studyBackdropGroupRef.current.visible = camera.position.z < 23.2;
+      studyBackdropGroupRef.current.visible = isActive && camera.position.z < 23.2;
     }
 
-    // 2. Stage transition bookkeeping (capture exact camera ray so every stage handoff is C1-smooth!)
+    // 2. Stage & Lab Replay / Camera Preset transition bookkeeping
     const curSessionId = session?.sessionId ?? -1;
+    const activeCamPreset =
+      labSettings?.enabled && stage === 'choosing-mode'
+        ? labSettings.cameraPreset
+        : 'default';
+
     if (prevStageRef.current !== stage || prevSessionIdRef.current !== curSessionId) {
       prevStageRef.current = stage;
       prevSessionIdRef.current = curSessionId;
+      prevCamPresetRef.current = activeCamPreset;
       stageElapsedRef.current = 0;
+      camTransitionElapsedRef.current = 0;
 
       stageStartCamPosRef.current.copy(camera.position);
       stageStartLookRef.current.copy(curLookTargetRef.current);
 
       if (stage === 'flying-to-table') {
-        openSpreadProgressRef.current = 0;
+        openTimelineRef.current = 0;
+        openTargetRef.current = 1;
+        sheetRustleMaskRef.current = 0;
         completedToTableRef.current = false;
         playedLandingThumpRef.current = false;
         playedOpenRustleRef.current = false;
@@ -1268,10 +1427,33 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
           curLookTargetRef.current.copy(camStartLookRef.current);
           stageStartLookRef.current.copy(camStartLookRef.current);
         }
+      } else if (stage === 'choosing-mode') {
+        openTargetRef.current = 1;
+        sheetRustleMaskRef.current = 0;
       } else if (stage === 'flying-to-shelf') {
         completedToShelfRef.current = false;
         capturedReturnStartRef.current = false;
       }
+    } else if (prevCamPresetRef.current !== activeCamPreset) {
+      prevCamPresetRef.current = activeCamPreset;
+      camTransitionElapsedRef.current = 0;
+      stageStartCamPosRef.current.copy(camera.position);
+      stageStartLookRef.current.copy(curLookTargetRef.current);
+    }
+
+    const curReplayNonce = labSettings?.replayNonce ?? 0;
+    if (curReplayNonce !== prevReplayNonceRef.current) {
+      prevReplayNonceRef.current = curReplayNonce;
+      sheetRustleMaskRef.current = 0;
+      lastRustleTimeRef.current = 0;
+      if (labSettings?.playDirection === 'close') {
+        openTimelineRef.current = 1;
+        openTargetRef.current = 0;
+      } else {
+        openTimelineRef.current = 0;
+        openTargetRef.current = 1;
+      }
+      audioManager.playPageTurn();
     }
 
     if (!session || stage === 'idle' || !bookSpec) {
@@ -1281,7 +1463,9 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
     }
 
     stageElapsedRef.current += dt;
+    camTransitionElapsedRef.current += dt;
     const t = stageElapsedRef.current;
+    const camT = camTransitionElapsedRef.current;
 
     const aspect = size.height > 0 ? size.width / size.height : 1.4;
     const portraitT = THREE.MathUtils.clamp((1.05 - aspect) / 0.58, 0, 1);
@@ -1382,33 +1566,78 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       return;
     }
 
+    const style = labSettings?.stylePreset ?? 'rigid-arch';
+    const baseOpenDur =
+      style === 'rigid-arch' ? 1.76 : style === 'crisp-fan' ? 1.56 : 1.46;
+    const openDur = baseOpenDur / Math.max(0.40, labSettings?.openSpeed ?? 0.95);
+    const manualScrubU =
+      labSettings?.enabled && labSettings?.manualScrubU != null
+        ? THREE.MathUtils.clamp(labSettings.manualScrubU, 0, 1)
+        : null;
+
     // -----------------------------------------------------------------
-    // STAGE 2: ZERO-CLIPPING BOOK OPEN + MIDDLE-GROUND PARALLEL-TO-PAGES VIEW
+    // STAGE 2: REALISTIC RIGID-ARCH BOOK OPENING + RADIAL PAGE FAN
     // -----------------------------------------------------------------
     if (stage === 'choosing-mode') {
       if (!playedOpenRustleRef.current) {
         playedOpenRustleRef.current = true;
+        lastRustleTimeRef.current = performance.now();
         audioManager.playPageTurn();
       }
 
-      openSpreadProgressRef.current = THREE.MathUtils.damp(
-        openSpreadProgressRef.current,
-        1.0,
-        4.2,
-        dt
-      );
-      const openP = openSpreadProgressRef.current;
+      if (manualScrubU !== null) {
+        openTimelineRef.current = manualScrubU;
+      } else if (openTargetRef.current > openTimelineRef.current) {
+        openTimelineRef.current = Math.min(1, openTimelineRef.current + dt / openDur);
+      } else if (openTargetRef.current < openTimelineRef.current) {
+        openTimelineRef.current = Math.max(0, openTimelineRef.current - dt / (openDur * 0.85));
+      }
 
       if (flyingBookWrapRef.current) flyingBookWrapRef.current.visible = false;
       if (tableOpenBookGroupRef.current) tableOpenBookGroupRef.current.visible = true;
-      applyZeroClippingBookOpenPose(openP, bookSpec.stackThick);
+      applyRealisticBookOpeningPose(openTimelineRef.current, stage);
 
-      // Middle-ground overhead height at 45° FOV: 5.65 desktop / 8.45 portrait phone (adjustable live via choiceScale!)
-      const overheadHeight = THREE.MathUtils.lerp(5.65, 8.45, portraitT) * choiceScale;
-      const camBlend = smootherstep01(THREE.MathUtils.clamp(t / 0.92, 0, 1));
+      const camBlend = smootherstep01(THREE.MathUtils.clamp(camT / 0.78, 0, 1));
+      const deskShiftX = THREE.MathUtils.lerp(0.52, 0.0, portraitT);
+      if (activeCamPreset === 'arch-profile') {
+        // Low eye-level Front Arch elevation looking straight down the spine gutter at the 180° radial page fan!
+        const archBackZ = THREE.MathUtils.lerp(3.85, 5.45, portraitT);
+        const archCamY = THREE.MathUtils.lerp(1.06, 1.48, portraitT);
+        camGoalPos.set(deskShiftX * 0.65, tableTopY + archCamY, TABLE_CENTER_Z - archBackZ);
+        camGoalLook.set(deskShiftX, tableTopY + 0.62, TABLE_CENTER_Z - 0.12);
+      } else if (activeCamPreset === 'closeup-34') {
+        const c34BackZ = THREE.MathUtils.lerp(3.25, 4.65, portraitT);
+        const c34SideX = THREE.MathUtils.lerp(-1.15, -1.48, portraitT);
+        const c34HeightY = THREE.MathUtils.lerp(2.25, 3.28, portraitT);
+        camGoalPos.set(
+          c34SideX + deskShiftX * 0.45,
+          tableTopY + c34HeightY,
+          TABLE_CENTER_Z - c34BackZ
+        );
+        camGoalLook.set(deskShiftX * 0.85, tableTopY + 0.34, TABLE_CENTER_Z + 0.03);
+      } else if (activeCamPreset === 'low-angle') {
+        const lowZ = THREE.MathUtils.lerp(4.45, 6.45, portraitT) * readingScale;
+        const lowY = THREE.MathUtils.lerp(1.42, 1.98, portraitT) * readingScale;
+        camGoalPos.set(deskShiftX * 0.5, tableTopY + lowY, TABLE_CENTER_Z - lowZ);
+        camGoalLook.set(deskShiftX * 0.8, tableTopY + 0.32, TABLE_CENTER_Z + 0.05);
+      } else {
+        // Elevated 3/4-overhead close view (~58° elevation, -12.5° gentle right-front 3/4 angle),
+        // dynamically distanced so the entire angled open book fits comfortably on any phone screen!
+        const halfFovTan = 0.41421356; // tan(22.5°)
+        const projectedBookW = bookSpec.coverW * 1.96 + bookSpec.coverH * 0.19;
+        const projectedBookH = bookSpec.coverH * 0.88 + 0.85;
+        const fitWidthDist =
+          projectedBookW / (2 * halfFovTan * Math.max(0.32, aspect) * 0.78);
+        const fitHeightDist = projectedBookH / (2 * halfFovTan * 0.62);
+        const choiceDist = Math.max(6.28 * choiceScale, fitWidthDist, fitHeightDist);
 
-      camGoalPos.set(0, tableTopY + overheadHeight, TABLE_CENTER_Z - 0.26);
-      camGoalLook.set(0, tableTopY + 0.10, TABLE_CENTER_Z + 0.02);
+        camGoalLook.set(0, tableTopY + 0.14, TABLE_CENTER_Z + 0.03);
+        camGoalPos.set(
+          camGoalLook.x - 0.1147 * choiceDist,
+          camGoalLook.y + 0.848 * choiceDist,
+          camGoalLook.z - 0.5174 * choiceDist
+        );
+      }
 
       camera.position.lerpVectors(stageStartCamPosRef.current, camGoalPos, camBlend);
       curLookTargetRef.current.lerpVectors(stageStartLookRef.current, camGoalLook, camBlend);
@@ -1425,17 +1654,17 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
     // STAGE 3 & 4: MIDDLE-GROUND LOW-ANGLE STUDY TABLE VIEW (Centered Open Book + Table!)
     // -----------------------------------------------------------------
     if (stage === 'reading-active' || stage === 'confirm-stop') {
-      openSpreadProgressRef.current = THREE.MathUtils.damp(
-        openSpreadProgressRef.current,
-        1.0,
-        6.5,
-        dt
-      );
+      if (openTargetRef.current > openTimelineRef.current) {
+        openTimelineRef.current = Math.min(1, openTimelineRef.current + dt / openDur);
+      } else if (openTargetRef.current < openTimelineRef.current) {
+        openTimelineRef.current = Math.max(0, openTimelineRef.current - dt / (openDur * 0.85));
+      }
+
       if (flyingBookWrapRef.current) flyingBookWrapRef.current.visible = false;
       if (tableOpenBookGroupRef.current) tableOpenBookGroupRef.current.visible = true;
-      applyZeroClippingBookOpenPose(openSpreadProgressRef.current, bookSpec.stackThick);
+      applyRealisticBookOpeningPose(openTimelineRef.current, stage);
 
-      // Middle-ground low-angle distance at 45° FOV: 6.20 desktop / 9.20 portrait phone (adjustable live via readingScale!)
+      // Middle-ground low-angle distance at 45° FOV: 6.20 desktop / 9.20 portrait phone
       const lowDistZ = THREE.MathUtils.lerp(6.20, 9.20, portraitT) * readingScale;
       const lowHeightY = THREE.MathUtils.lerp(1.80, 2.42, portraitT) * readingScale;
       const lowLookY = tableTopY + THREE.MathUtils.lerp(0.70, 0.54, portraitT);
@@ -1456,23 +1685,24 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
     }
 
     // -----------------------------------------------------------------
-    // STAGE 5: ZERO-CLIPPING BOOK CLOSE + BALANCED RETURN FLIGHT TO SHELF (z = 14.2)
+    // STAGE 5: NATURAL RIFFLE BOOK CLOSE + BALANCED RETURN FLIGHT TO SHELF
     // -----------------------------------------------------------------
     if (stage === 'flying-to-shelf') {
-      const closeDur = 0.62;
+      const closeDur = 0.84;
       const returnFlightDur = 3.35;
       const closeBackZ = THREE.MathUtils.lerp(7.2, 8.6, portraitT) * flightScale;
-      const closeHeightY = THREE.MathUtils.lerp(3.2, 4.1, portraitT) * THREE.MathUtils.lerp(1, flightScale, 0.7);
+      const closeHeightY =
+        THREE.MathUtils.lerp(3.2, 4.1, portraitT) * THREE.MathUtils.lerp(1, flightScale, 0.7);
 
       if (t < closeDur) {
         const closeU = THREE.MathUtils.clamp(t / closeDur, 0, 1);
         const openP = 1 - easeInOutCubic(closeU);
         const closeBlend = smootherstep01(closeU);
-        openSpreadProgressRef.current = openP;
+        openTimelineRef.current = openP;
 
         if (tableOpenBookGroupRef.current) tableOpenBookGroupRef.current.visible = true;
         if (flyingBookWrapRef.current) flyingBookWrapRef.current.visible = false;
-        applyZeroClippingBookOpenPose(openP, bookSpec.stackThick);
+        applyRealisticBookOpeningPose(openP, stage);
 
         camGoalPos.set(0, tableTopY + closeHeightY, TABLE_CENTER_Z - closeBackZ);
         camGoalLook.set(0, tableTopY + 0.20, TABLE_CENTER_Z);
@@ -1650,20 +1880,31 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
   }, [studyRailGarland]);
 
   return (
-    <group visible={stage !== 'idle'}>
-      {/* =================================================================
-          GROUNDED STUDY ROOM WAINSCOTING WALL & INDIRECT ROOM LIGHT BEHIND THE TABLE
-          Eliminates empty black void behind the table during flight & reading timer!
-          ================================================================= */}
-      <group ref={studyBackdropGroupRef}>
-        <pointLight
-          ref={studyWallFillRef}
-          position={[0, tableTopY + 3.4, TABLE_CENTER_Z + 4.4]}
-          color="#ffe0b5"
-          intensity={2.2}
-          distance={22}
-          decay={1.45}
-        />
+    <>
+      {/* Constant-count study lights stay mounted at intensity=0 during idle so pressing Timer NEVER triggers WebGL shader recompilation! */}
+      <pointLight
+        ref={lampFillPointRef}
+        position={[1.56, tableTopY + 1.48, TABLE_CENTER_Z + 0.58]}
+        color="#ffc876"
+        intensity={0}
+        distance={10.5}
+        decay={1.55}
+      />
+      <pointLight
+        ref={studyWallFillRef}
+        position={[0, tableTopY + 3.4, TABLE_CENTER_Z + 4.4]}
+        color="#ffe0b5"
+        intensity={0}
+        distance={22}
+        decay={1.45}
+      />
+
+      <group visible={stage !== 'idle'}>
+        {/* =================================================================
+            GROUNDED STUDY ROOM WAINSCOTING WALL & INDIRECT ROOM LIGHT BEHIND THE TABLE
+            Eliminates empty black void behind the table during flight & reading timer!
+            ================================================================= */}
+        <group ref={studyBackdropGroupRef}>
 
         {/* Upper Warm Study Plaster Wall (rotated to face -Z toward the reading table camera!) */}
         <mesh
@@ -1957,35 +2198,7 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
         </group>
       </group>
 
-      {/* Multi-Layered Realistic Study Lighting (Automatically turns OFF in Light Mode!) */}
-      <object3D ref={lampSpotTargetRef} position={[-0.08, tableTopY + 0.08, TABLE_CENTER_Z]} />
-      <spotLight
-        ref={lampSpotRef}
-        position={[1.66, tableTopY + 1.66, TABLE_CENTER_Z + 0.70]}
-        color="#ffc978"
-        intensity={6.2}
-        distance={11.5}
-        angle={0.92}
-        penumbra={0.92}
-        decay={1.45}
-      />
-      <pointLight
-        ref={lampFillPointRef}
-        position={[1.52, tableTopY + 1.42, TABLE_CENTER_Z + 0.56]}
-        color="#ffc674"
-        intensity={1.45}
-        distance={6.8}
-        decay={1.75}
-      />
-      <pointLight
-        ref={lampBrassBounceRef}
-        position={[2.02, tableTopY + 1.32, TABLE_CENTER_Z + 0.88]}
-        color="#ffb85c"
-        intensity={0.95}
-        distance={3.4}
-        decay={2.0}
-      />
-
+      {/* Warm Desk Lamp Light Pool on Tabletop (Automatically dims OFF in Light Mode!) */}
       <mesh
         position={[0.42, tableTopY + 0.10, TABLE_CENTER_Z + 0.10]}
         rotation={[-Math.PI / 2, 0, 0]}
@@ -2031,8 +2244,9 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       </group>
 
       {/* =================================================================
-          REALISTIC FANNED OPEN 3D BOOK SPREAD LYING CENTERED ON THE TABLE
-          Left Page (+X) = Round Timer Circle + Title | Right Page (-X) = Round Stopwatch Circle + Title
+          LIFE-LIKE DEFORMABLE 3D OPEN BOOK SPREAD WITH NATURAL PAGE-FLIP CASCADE
+          Paperback = thin flush-cut flexible card cover & glued spine (zero boards/headbands!)
+          Hardcover = overhanging cloth/board squares, woven head/tailbands & silk ribbon!
           ================================================================= */}
       {bookSpec && (
         <group
@@ -2040,165 +2254,206 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
           position={[0, tableTopY + 0.098, TABLE_CENTER_Z]}
           visible={false}
         >
-          {/* Rounded Hardcover Spine Casing & Woven Head/Tailbands */}
+          {/* Hardcover Rounded Spine Casing & Woven Head/Tailbands (Hidden for Paperbacks!) */}
+          <group ref={spineBackstripMeshRef} visible={bookSpec.isHardcover}>
+            <mesh
+              position={[0, 0.016, 0]}
+              rotation={[Math.PI / 2, 0, 0]}
+              material={openBookMats.coverBoardMat}
+            >
+              <cylinderGeometry args={[0.048, 0.048, bookSpec.coverH, 16]} />
+            </mesh>
+            {[-1, 1].map((endDir) => (
+              <mesh
+                key={`hb-${endDir}`}
+                position={[0, 0.028, endDir * (bookSpec.pageH / 2 - 0.005)]}
+                rotation={[Math.PI / 2, 0, 0]}
+                material={openBookMats.headbandMat}
+              >
+                <cylinderGeometry args={[0.032, 0.032, 0.022, 12]} />
+              </mesh>
+            ))}
+          </group>
+
+          {/* Paperback Flush Glued Card Spine Strip (Visible ONLY for Paperbacks!) */}
           <mesh
-            position={[0, 0.02, 0]}
-            rotation={[Math.PI / 2, 0, 0]}
+            ref={paperbackSpineStripRef}
+            visible={!bookSpec.isHardcover}
+            position={[0, bookSpec.coverThick * 0.5, 0]}
             material={openBookMats.coverBoardMat}
           >
-            <cylinderGeometry args={[0.062, 0.062, bookSpec.coverH, 16]} />
+            <boxGeometry args={[0.022, bookSpec.coverThick, bookSpec.pageH - 0.014]} />
           </mesh>
-          {[-1, 1].map((endDir) => (
-            <mesh
-              key={`hb-${endDir}`}
-              position={[0, 0.036, endDir * (bookSpec.pageH / 2 - 0.005)]}
-              rotation={[Math.PI / 2, 0, 0]}
-              material={openBookMats.headbandMat}
-            >
-              <cylinderGeometry args={[0.038, 0.038, 0.024, 12]} />
-            </mesh>
-          ))}
 
-          {/* Silk Bookmark Ribbon */}
+          {/* Silk Bookmark Ribbon (Hardcovers only!) */}
           <mesh
             ref={ribbonMeshRef}
-            position={[0, bookSpec.stackThick + 0.040, -0.09]}
+            visible={false}
+            position={[0, bookSpec.stackThick + 0.032, -0.09]}
             rotation={[-Math.PI / 2, 0, 0.025]}
             material={openBookMats.ribbonMat}
           >
-            <planeGeometry args={[0.034, bookSpec.pageH + 0.24]} />
+            <planeGeometry args={[0.032, bookSpec.pageH + 0.22]} />
           </mesh>
 
-          {/* LEFT OPEN WING — Zero-clipping top-spine hinge + 3-tier fanned page stack */}
-          <group ref={leftOpenWingRef} position={[0, 0.016, 0]}>
-            {/* Outer Hardcover Board */}
-            <mesh
-              position={[bookSpec.coverW / 2, 0, 0]}
-              material={openBookMats.coverBoardMat}
-              receiveShadow
-            >
-              <boxGeometry args={[bookSpec.coverW, 0.032, bookSpec.coverH]} />
-            </mesh>
-            {/* Cream Endpaper Pastedown Border */}
-            <mesh
-              position={[bookSpec.coverW / 2 - 0.012, 0.0165, 0]}
-              material={openBookMats.endpaperTrimMat}
-            >
-              <boxGeometry args={[bookSpec.coverW - 0.045, 0.003, bookSpec.coverH - 0.045]} />
-            </mesh>
-            {/* 3-Tier Fanned Left Page Stack with Horizontal Paper-Leaf Striations */}
-            {[0, 1, 2].map((tier) => {
-              const tierFrac = tier / 3;
-              const tierH = bookSpec.stackThick / 3;
-              const insetW = 0.016 + tier * 0.014;
-              const w = bookSpec.pageW - insetW;
-              return (
-                <mesh
-                  key={`l-tier-${tier}`}
-                  position={[
-                    w / 2 + 0.004,
-                    0.018 + tierFrac * bookSpec.stackThick + tierH / 2,
-                    0
-                  ]}
-                  material={openBookMats.pageEdgeMat}
-                  receiveShadow
-                >
-                  <boxGeometry args={[w, tierH, bookSpec.pageH - 0.016]} />
-                </mesh>
-              );
-            })}
-            {/* Dynamically Arched Left Cotton-Rag Page (Round Timer Circle + Title) */}
-            <group ref={leftArchGroupRef} position={[0, 0.019 + bookSpec.stackThick, 0]}>
-              <mesh
-                geometry={openTableGeoms.leftPage}
-                material={openBookMats.leftSurfaceMat}
-                receiveShadow
-                onPointerOver={(e) => {
-                  if (stage !== 'choosing-mode') return;
-                  e.stopPropagation();
-                  setHoveredChoice('timer');
-                  document.body.style.cursor = 'pointer';
-                }}
-                onPointerOut={() => {
-                  if (stage !== 'choosing-mode') return;
-                  setHoveredChoice((prev) => (prev === 'timer' ? null : prev));
-                  document.body.style.cursor = 'default';
-                }}
-                onPointerDown={(e) => {
-                  if (stage !== 'choosing-mode') return;
-                  e.stopPropagation();
-                  triggerChoiceSelection('timer');
-                }}
-              />
-            </group>
-          </group>
+          {/* DEFORMABLE FRONT COVER (Peels open from right closed book onto left blotter; bends flexibly for Paperbacks!) */}
+          <mesh
+            geometry={openTableGeoms.frontCover}
+            material={openBookMats.frontCoverMultiMat}
+            receiveShadow
+            frustumCulled={false}
+          />
 
-          {/* RIGHT OPEN WING — Stationary on right blotter + 3-tier fanned page stack */}
-          <group ref={rightOpenWingRef}>
-            {/* Outer Hardcover Board */}
+          {/* Hardcover Left Inner Endpaper Pastedown Border */}
+          <mesh
+            ref={leftEndpaperMeshRef}
+            visible={false}
+            position={[bookSpec.coverW / 2 - 0.012, bookSpec.coverThick + 0.001, 0]}
+            material={openBookMats.endpaperTrimMat}
+          >
+            <boxGeometry
+              args={[
+                Math.max(0.2, bookSpec.coverW - 0.045),
+                0.002,
+                Math.max(0.2, bookSpec.coverH - 0.045)
+              ]}
+            />
+          </mesh>
+
+          {/* RIGHT BACK COVER (Thin flush card for Paperback; overhanging board for Hardcover!) */}
+          <mesh
+            position={[-bookSpec.coverW / 2, bookSpec.coverThick * 0.5, 0]}
+            material={openBookMats.coverBoardMat}
+            receiveShadow
+          >
+            <boxGeometry args={[bookSpec.coverW, bookSpec.coverThick, bookSpec.coverH]} />
+          </mesh>
+
+          {/* Hardcover Right Inner Endpaper Pastedown Border */}
+          <mesh
+            ref={rightEndpaperMeshRef}
+            visible={bookSpec.isHardcover}
+            position={[-(bookSpec.coverW / 2 - 0.012), bookSpec.coverThick + 0.001, 0]}
+            material={openBookMats.endpaperTrimMat}
+          >
+            <boxGeometry
+              args={[
+                Math.max(0.2, bookSpec.coverW - 0.045),
+                0.002,
+                Math.max(0.2, bookSpec.coverH - 0.045)
+              ]}
+            />
+          </mesh>
+
+          {/* CONTINUOUS SCULPTED CURVED LEFT PAGE STACK (+X) */}
+          <mesh
+            ref={leftStackMeshRef}
+            position={[0, bookSpec.coverThick, 0]}
+            geometry={openTableGeoms.leftStack}
+            material={openBookMats.pageEdgeMat}
+            receiveShadow
+            frustumCulled={false}
+          />
+
+          {/* CONTINUOUS SCULPTED CURVED RIGHT PAGE STACK (-X) */}
+          <mesh
+            ref={rightStackMeshRef}
+            position={[0, bookSpec.coverThick, 0]}
+            geometry={openTableGeoms.rightStack}
+            material={openBookMats.pageEdgeMat}
+            receiveShadow
+            frustumCulled={false}
+          />
+
+          {/* LEFT RESTING TOP READING PAGE (Timer Choice / Blank Left) */}
+          <mesh
+            ref={leftTopPageMeshRef}
+            geometry={openTableGeoms.leftPage}
+            material={openBookMats.leftSurfaceMat}
+            receiveShadow
+            frustumCulled={false}
+            onPointerOver={(e) => {
+              if (stage !== 'choosing-mode') return;
+              e.stopPropagation();
+              setHoveredChoice('timer');
+              document.body.style.cursor = 'pointer';
+            }}
+            onPointerOut={() => {
+              if (stage !== 'choosing-mode') return;
+              setHoveredChoice((prev) => (prev === 'timer' ? null : prev));
+              document.body.style.cursor = 'default';
+            }}
+            onPointerDown={(e) => {
+              if (stage !== 'choosing-mode') return;
+              e.stopPropagation();
+              triggerChoiceSelection('timer');
+            }}
+          />
+
+          {/* RIGHT RESTING TOP READING PAGE (Stopwatch Choice / Blank Right) */}
+          <mesh
+            ref={rightTopPageMeshRef}
+            geometry={openTableGeoms.rightPage}
+            material={openBookMats.rightSurfaceMat}
+            receiveShadow
+            frustumCulled={false}
+            onPointerOver={(e) => {
+              if (stage !== 'choosing-mode') return;
+              e.stopPropagation();
+              setHoveredChoice('stopwatch');
+              document.body.style.cursor = 'pointer';
+            }}
+            onPointerOut={() => {
+              if (stage !== 'choosing-mode') return;
+              setHoveredChoice((prev) => (prev === 'stopwatch' ? null : prev));
+              document.body.style.cursor = 'default';
+            }}
+            onPointerDown={(e) => {
+              if (stage !== 'choosing-mode') return;
+              e.stopPropagation();
+              triggerChoiceSelection('stopwatch');
+            }}
+          />
+
+          {/* STAGGERED 3D RADIAL-ARCH FLIPPING PAGE SHEETS */}
+          {openTableGeoms.flipSheets.map((sheetGeom, idx) => (
             <mesh
-              position={[-bookSpec.coverW / 2, 0.016, 0]}
-              material={openBookMats.coverBoardMat}
+              key={`flip-sheet-${idx}`}
+              ref={(el) => {
+                flipSheetMeshRefs.current[idx] = el;
+              }}
+              visible={false}
+              geometry={sheetGeom}
+              material={openBookMats.riffleSheetMultiMat}
               receiveShadow
-            >
-              <boxGeometry args={[bookSpec.coverW, 0.032, bookSpec.coverH]} />
-            </mesh>
-            {/* Cream Endpaper Pastedown Border */}
-            <mesh
-              position={[-(bookSpec.coverW / 2 - 0.012), 0.0325, 0]}
-              material={openBookMats.endpaperTrimMat}
-            >
-              <boxGeometry args={[bookSpec.coverW - 0.045, 0.003, bookSpec.coverH - 0.045]} />
-            </mesh>
-            {/* 3-Tier Fanned Right Page Stack with Horizontal Paper-Leaf Striations */}
-            {[0, 1, 2].map((tier) => {
-              const tierFrac = tier / 3;
-              const tierH = bookSpec.stackThick / 3;
-              const insetW = 0.016 + tier * 0.014;
-              const w = bookSpec.pageW - insetW;
-              return (
-                <mesh
-                  key={`r-tier-${tier}`}
-                  position={[
-                    -(w / 2 + 0.004),
-                    0.034 + tierFrac * bookSpec.stackThick + tierH / 2,
-                    0
-                  ]}
-                  material={openBookMats.pageEdgeMat}
-                  receiveShadow
-                >
-                  <boxGeometry args={[w, tierH, bookSpec.pageH - 0.016]} />
-                </mesh>
-              );
-            })}
-            {/* Dynamically Arched Right Cotton-Rag Page (Round Stopwatch Circle + Title) */}
-            <group ref={rightArchGroupRef} position={[0, 0.035 + bookSpec.stackThick, 0]}>
-              <mesh
-                geometry={openTableGeoms.rightPage}
-                material={openBookMats.rightSurfaceMat}
-                receiveShadow
-                onPointerOver={(e) => {
-                  if (stage !== 'choosing-mode') return;
-                  e.stopPropagation();
-                  setHoveredChoice('stopwatch');
-                  document.body.style.cursor = 'pointer';
-                }}
-                onPointerOut={() => {
-                  if (stage !== 'choosing-mode') return;
-                  setHoveredChoice((prev) => (prev === 'stopwatch' ? null : prev));
-                  document.body.style.cursor = 'default';
-                }}
-                onPointerDown={(e) => {
-                  if (stage !== 'choosing-mode') return;
-                  e.stopPropagation();
-                  triggerChoiceSelection('stopwatch');
-                }}
-              />
-            </group>
-          </group>
+              frustumCulled={false}
+            />
+          ))}
+
+          {/* 3D RIGID ARCH TRAJECTORY & LIVE PAGE-RIB VISUALIZER (Toggled in Book Opening Lab!) */}
+          <lineSegments
+            ref={archGuideLinesRef}
+            visible={false}
+            geometry={openTableGeoms.archGuide}
+            material={openBookMats.archGuideLineMat}
+            frustumCulled={false}
+          />
+          {openTableGeoms.sheetRibs.map((ribGeom, idx) => (
+            <lineSegments
+              key={`sheet-rib-${idx}`}
+              ref={(el) => {
+                sheetRibLineRefs.current[idx] = el;
+              }}
+              visible={false}
+              geometry={ribGeom}
+              material={openBookMats.sheetRibLineMat}
+              frustumCulled={false}
+            />
+          ))}
         </group>
       )}
-    </group>
+      </group>
+    </>
   );
 });
 

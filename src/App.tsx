@@ -81,7 +81,7 @@ function formatChronometerDigits(totalSec: number): string {
   return `${mm}:${ss}`;
 }
 
-const APP_BUILD_VERSION = 'v2.7.2';
+const APP_BUILD_VERSION = 'v2.7.3';
 
 function computeExactViewportHeight(): number {
   if (typeof window === 'undefined') return 844;
