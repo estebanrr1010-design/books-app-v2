@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'shelf-nav-shell-v4';
+const SHELL_CACHE = 'shelf-nav-shell-v5';
 
 self.addEventListener('install', () => {
   self.skipWaiting();
@@ -76,8 +76,8 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(payload.title, {
       body: payload.body,
-      icon: './icon-192.png',
-      badge: './icon-192.png',
+      icon: './icon-192.png?v=2.8.1',
+      badge: './icon-192.png?v=2.8.1',
       tag: payload.tag || 'shelf-notification',
       renotify: true,
       data: { url: payload.url || './' }
