@@ -143,7 +143,7 @@ export function CameraController({
   books: SavedBook[];
   bookShelfPositions: Map<number, { x: number; row: number }>;
   totalShelves: number;
-  browsedTargetPos: { x: number; y: number } | null;
+  browsedTargetPos: { x: number; y: number; height?: number } | null;
   isUserInteracting: React.MutableRefObject<boolean>;
   isMobile: boolean;
   isFestive?: boolean;
@@ -371,13 +371,17 @@ export function CameraController({
         wasSelected.current = false;
       }
     } else if (isBrowseMode && browsedTargetPos) {
-      // Definitive 0.90x book scroller perspective distance
-      const lookY = browsedTargetPos.y + (isMobile ? 0.64 : 0.56);
+      // Definitive 0.90x book scroller perspective distance, centered cleanly in the safe zone
+      // between the top title pill and the bottom scrollable slider bar (with gentle pullback for tall 800+ page volumes!)
+      const bookH = browsedTargetPos.height ?? 2.15;
+      const tallScale = 1 + Math.max(0, (bookH - 2.12) * 0.25);
+      const scrollerScale = DEFINITIVE_SCROLLER_SCALE * tallScale;
+      const lookY = browsedTargetPos.y - (isMobile ? 0.08 : 0.04);
       SCRATCH_VEC_A.set(browsedTargetPos.x, lookY, 1.45);
-      const camDistX = (isMobile ? 5.4 : 4.9) * DEFINITIVE_SCROLLER_SCALE;
+      const camDistX = (isMobile ? 5.4 : 4.9) * scrollerScale;
       const camDistY =
-        (isMobile ? 0.34 : 0.38) * THREE.MathUtils.lerp(1, DEFINITIVE_SCROLLER_SCALE, 0.6);
-      const camDistZ = (isMobile ? 4.35 : 4.05) * DEFINITIVE_SCROLLER_SCALE;
+        (isMobile ? 0.30 : 0.34) * THREE.MathUtils.lerp(1, scrollerScale, 0.6);
+      const camDistZ = (isMobile ? 4.35 : 4.05) * scrollerScale;
       SCRATCH_VEC_B.set(browsedTargetPos.x + camDistX, lookY + camDistY, 1.45 + camDistZ);
 
       if (!isUserInteracting.current) {

@@ -81,7 +81,7 @@ function formatChronometerDigits(totalSec: number): string {
   return `${mm}:${ss}`;
 }
 
-const APP_BUILD_VERSION = 'v2.7';
+const APP_BUILD_VERSION = 'v2.7.1';
 
 function computeExactViewportHeight(): number {
   if (typeof window === 'undefined') return 844;
@@ -551,51 +551,110 @@ function MainShelfApp() {
     setIsForceUpdating(true);
     setDataSyncStatus('Fetching latest update…');
     try {
+      const cleanPath = `${window.location.origin}${window.location.pathname}`;
+      const baseDir = cleanPath.endsWith('/')
+        ? cleanPath
+        : cleanPath.replace(/\/[^/]*$/, '/');
+      const explicitIndex = `${baseDir}index.html`;
+
       if (typeof window !== 'undefined' && 'caches' in window) {
         const keys = await window.caches.keys();
         await Promise.all(keys.map((k) => window.caches.delete(k)));
       }
+
+      // Overwrite WebKit's HTTP disk cache directly under the EXACT canonical start_url keys (no ?v= query!)
+      // so closing & reopening the Home Screen icon never reverts to an older max-age=600 cached index.html!
+      const [resBase] = await Promise.all([
+        fetch(baseDir, {
+          cache: 'reload',
+          headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' }
+        }).catch(() => null),
+        fetch(explicitIndex, {
+          cache: 'reload',
+          headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' }
+        }).catch(() => null)
+      ]);
+
+      if (resBase && resBase.ok) {
+        if (typeof window !== 'undefined' && 'caches' in window) {
+          const shellCache = await window.caches.open('shelf-nav-shell-v1');
+          await shellCache.put(baseDir, resBase.clone()).catch(() => {});
+        }
+        const htmlText = await resBase.text().catch(() => '');
+        const assetMatches = htmlText.match(/(?:src|href)="(\.\/assets\/[^"]+)"/g) || [];
+        await Promise.all(
+          assetMatches.map((m) => {
+            const rel = m.replace(/^(?:src|href)="\.\//, '').replace(/"$/, '');
+            return fetch(`${baseDir}${rel}`, { cache: 'reload' }).catch(() => null);
+          })
+        );
+      }
+
       if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
         const regs = await navigator.serviceWorker.getRegistrations();
-        await Promise.all(regs.map((r) => r.unregister()));
+        await Promise.all(regs.map((r) => r.update().catch(() => {})));
       }
-      const cleanBase = `${window.location.origin}${window.location.pathname}`;
-      await fetch(`${cleanBase}?v=${Date.now()}`, {
-        cache: 'reload',
-        headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' }
-      }).catch(() => {});
-      window.location.replace(`${cleanBase}?v=${Date.now()}`);
+
+      if (window.location.search || window.location.hash) {
+        window.history.replaceState(null, '', baseDir);
+      }
+      window.location.reload();
     } catch {
       window.location.reload();
     }
   }, []);
 
+  const shellRef = useRef<HTMLDivElement>(null);
   const [windowWidth, setWindowWidth] = useState(
     typeof window !== 'undefined' ? window.innerWidth : 1200
   );
   const [windowHeight, setWindowHeight] = useState(() => computeExactViewportHeight());
 
   useEffect(() => {
+    // Normalize any lingering ?v=... cache-buster back to the canonical manifest start_url
+    // and silently refresh WebKit's underlying HTTP disk cache for the bare start_url in production!
+    if (typeof window !== 'undefined') {
+      const cleanPath = `${window.location.origin}${window.location.pathname}`;
+      const baseDir = cleanPath.endsWith('/')
+        ? cleanPath
+        : cleanPath.replace(/\/[^/]*$/, '/');
+      if (window.location.search.startsWith('?v=')) {
+        window.history.replaceState(null, '', baseDir);
+      }
+      if (import.meta.env.PROD) {
+        fetch(baseDir, { cache: 'reload' }).catch(() => {});
+      }
+    }
+
     const syncViewportMetrics = () => {
-      const exactH = computeExactViewportHeight();
-      setWindowWidth(window.innerWidth);
+      const rect = shellRef.current?.getBoundingClientRect();
+      const exactW = Math.round(rect?.width || window.innerWidth || 1200);
+      const exactH = Math.round(rect?.height || computeExactViewportHeight());
+      setWindowWidth(exactW);
       setWindowHeight(exactH);
       document.documentElement.style.setProperty('--app-height', `${exactH}px`);
-      document.documentElement.style.height = `${exactH}px`;
-      document.body.style.height = `${exactH}px`;
-      const rootEl = document.getElementById('root');
-      if (rootEl) rootEl.style.height = `${exactH}px`;
-      if (window.scrollY !== 0) window.scrollTo(0, 0);
+      if (window.scrollY !== 0 || window.scrollX !== 0) {
+        window.scrollTo(0, 0);
+      }
     };
 
     syncViewportMetrics();
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && shellRef.current) {
+      ro = new ResizeObserver(() => {
+        syncViewportMetrics();
+      });
+      ro.observe(shellRef.current);
+    }
+
     const onOrientation = () => {
       syncViewportMetrics();
       window.setTimeout(syncViewportMetrics, 120);
       window.setTimeout(syncViewportMetrics, 350);
     };
     const onScrollGuard = () => {
-      if (window.scrollY !== 0) window.scrollTo(0, 0);
+      if (window.scrollY !== 0 || window.scrollX !== 0) window.scrollTo(0, 0);
     };
 
     window.addEventListener('resize', syncViewportMetrics);
@@ -604,6 +663,7 @@ function MainShelfApp() {
     window.addEventListener('focusout', syncViewportMetrics);
     window.addEventListener('scroll', onScrollGuard, { passive: true });
     return () => {
+      ro?.disconnect();
       window.removeEventListener('resize', syncViewportMetrics);
       window.removeEventListener('orientationchange', onOrientation);
       window.removeEventListener('pageshow', syncViewportMetrics);
@@ -924,12 +984,24 @@ function MainShelfApp() {
     const shelfTopY1 =
       (pos1.row - (totalShelves - 1) / 2) * SHELF_HEIGHT_GAP - 1.25 + SHELF_THICKNESS / 2;
 
-    const y0 = shelfTopY0 + getBookDimensions(b0).height / 2;
-    const y1 = shelfTopY1 + getBookDimensions(b1).height / 2;
+    const dim0 = getBookDimensions(b0);
+    const dim1 = getBookDimensions(b1);
+    const lift0 = Math.min(
+      0.44,
+      Math.max(0.03, SHELF_HEIGHT_GAP - SHELF_THICKNESS - dim0.height - 0.47)
+    );
+    const lift1 = Math.min(
+      0.44,
+      Math.max(0.03, SHELF_HEIGHT_GAP - SHELF_THICKNESS - dim1.height - 0.47)
+    );
+
+    const y0 = shelfTopY0 + dim0.height / 2 + lift0;
+    const y1 = shelfTopY1 + dim1.height / 2 + lift1;
 
     return {
       x: THREE.MathUtils.lerp(pos0.x, pos1.x, frac),
-      y: THREE.MathUtils.lerp(y0, y1, frac)
+      y: THREE.MathUtils.lerp(y0, y1, frac),
+      height: THREE.MathUtils.lerp(dim0.height, dim1.height, frac)
     };
   }, [sortedBooks, clampedBrowseFloat, bookShelfPositions, totalShelves]);
 
@@ -1459,17 +1531,18 @@ function MainShelfApp() {
 
   return (
     <div
+      ref={shellRef}
       className="shelf-app-shell"
       onPointerMove={handlePointerMove}
       onTouchMove={handleTouchMove}
       style={{
-        width: '100%',
-        height: `${windowHeight}px`,
-        minHeight: 'var(--app-height, 100dvh)',
-        position: 'absolute',
+        position: 'fixed',
         top: 0,
         left: 0,
         right: 0,
+        bottom: 0,
+        width: '100%',
+        height: '100%',
         margin: 0,
         padding: 0,
         background: isLight ? '#e3d8c7' : '#0e0b09',
@@ -1481,10 +1554,13 @@ function MainShelfApp() {
     >
       <style>{`
         html, body {
-          position: relative;
+          position: fixed;
+          top: 0;
+          left: 0;
+          right: 0;
+          bottom: 0;
           width: 100%;
-          height: var(--app-height, 100dvh);
-          min-height: var(--app-height, 100dvh);
+          height: 100%;
           margin: 0;
           padding: 0;
           overflow: hidden;
@@ -1494,10 +1570,13 @@ function MainShelfApp() {
           user-select: none;
         }
         #root {
-          position: relative;
+          position: fixed;
+          top: 0;
+          left: 0;
+          right: 0;
+          bottom: 0;
           width: 100%;
-          height: var(--app-height, 100dvh);
-          min-height: var(--app-height, 100dvh);
+          height: 100%;
           margin: 0;
           padding: 0;
           overflow: hidden;
@@ -1544,11 +1623,13 @@ function MainShelfApp() {
       {isLoading && (
         <div
           style={{
-            position: 'absolute',
+            position: 'fixed',
             top: 0,
             left: 0,
             right: 0,
-            height: 'var(--app-height, 100dvh)',
+            bottom: 0,
+            width: '100%',
+            height: '100%',
             background: '#0e0b09',
             display: 'flex',
             flexDirection: 'column',
@@ -4367,8 +4448,9 @@ function MainShelfApp() {
           top: 0,
           left: 0,
           right: 0,
+          bottom: 0,
           width: '100%',
-          height: `${windowHeight}px`,
+          height: '100%',
           visibility: activeTab === 'shelf' ? 'visible' : 'hidden',
           pointerEvents: activeTab === 'shelf' ? 'auto' : 'none'
         }}
