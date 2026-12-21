@@ -9,11 +9,10 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
-    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="application-name" content="Shelf" />
     <meta name="apple-mobile-web-app-title" content="Shelf" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="theme-color" content="#0c0a09" id="theme-color-meta" />
+    <meta name="theme-color" content="#0e0b09" id="theme-color-meta" />
 
     <!-- Uniform Modern Editorial Typography: Plus Jakarta Sans -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -28,28 +27,7 @@
     <script>
       (function () {
         function syncShelfViewportHeight() {
-          var ih = window.innerHeight || document.documentElement.clientHeight || 844;
-          var iw = window.innerWidth || document.documentElement.clientWidth || 390;
-          var ua = navigator.userAgent || '';
-          var isIos =
-            /iPad|iPhone|iPod/.test(ua) ||
-            (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-          var isStandalone =
-            Boolean(navigator.standalone) ||
-            Boolean(
-              window.matchMedia &&
-                (window.matchMedia('(display-mode: standalone)').matches ||
-                  window.matchMedia('(display-mode: fullscreen)').matches)
-            );
-          var h = ih;
-          if (isIos && isStandalone && window.screen) {
-            var sw = window.screen.width || 0;
-            var sh = window.screen.height || 0;
-            var fullH = ih >= iw ? Math.max(sw, sh) : Math.min(sw, sh);
-            if (fullH > ih && fullH - ih <= 120) {
-              h = fullH;
-            }
-          }
+          var h = window.innerHeight || document.documentElement.clientHeight || 844;
           document.documentElement.style.setProperty('--app-height', h + 'px');
           document.documentElement.style.height = h + 'px';
           if (document.body) document.body.style.height = h + 'px';
@@ -60,14 +38,12 @@
         syncShelfViewportHeight();
         window.addEventListener('load', function () {
           syncShelfViewportHeight();
-          setTimeout(syncShelfViewportHeight, 100);
-          setTimeout(syncShelfViewportHeight, 350);
+          setTimeout(syncShelfViewportHeight, 120);
         });
         window.addEventListener('resize', syncShelfViewportHeight);
         window.addEventListener('orientationchange', function () {
           syncShelfViewportHeight();
-          setTimeout(syncShelfViewportHeight, 120);
-          setTimeout(syncShelfViewportHeight, 350);
+          setTimeout(syncShelfViewportHeight, 150);
         });
         window.addEventListener('pageshow', syncShelfViewportHeight);
       })();

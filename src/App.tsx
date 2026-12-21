@@ -6,8 +6,10 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import {
   db,
   type BookPageEntry,
+  type BookReadingSession,
   type ReadingStatus,
-  type SavedBook
+  type SavedBook,
+  type ShelfCollection
 } from './db';
 import { audioManager } from './audio/SoundSystem';
 import {
@@ -74,34 +76,11 @@ function formatChronometerDigits(totalSec: number): string {
   return `${mm}:${ss}`;
 }
 
+const APP_BUILD_VERSION = 'v2.5';
+
 function computeExactViewportHeight(): number {
   if (typeof window === 'undefined') return 844;
-  const ih = window.innerHeight || document.documentElement.clientHeight || 844;
-  const iw = window.innerWidth || document.documentElement.clientWidth || 390;
-  if (typeof navigator === 'undefined') return ih;
-
-  const isIos =
-    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
-    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const navStandalone = Boolean((window.navigator as any).standalone);
-  const mediaStandalone =
-    Boolean(window.matchMedia?.('(display-mode: standalone)').matches) ||
-    Boolean(window.matchMedia?.('(display-mode: fullscreen)').matches);
-
-  if (isIos && (navStandalone || mediaStandalone)) {
-    const sw = window.screen?.width || 0;
-    const sh = window.screen?.height || 0;
-    if (sw && sh) {
-      const expectedFullH = ih >= iw ? Math.max(sw, sh) : Math.min(sw, sh);
-      const diff = expectedFullH - ih;
-      // WebKit standalone black-translucent bug subtracts safe-area-inset-top (59px) or bottom (34px) from innerHeight
-      if (diff > 0 && diff <= 120) {
-        return expectedFullH;
-      }
-    }
-  }
-  return ih;
+  return window.innerHeight || document.documentElement.clientHeight || 844;
 }
 
 type AppTab = 'shelf' | 'shelves' | 'reading-room';
@@ -416,6 +395,171 @@ function MainShelfApp() {
   const [bgMusicVolume, setBgMusicVolume] = useState(0.55);
   const [sfxEnabled, setSfxEnabled] = useState(true);
   const [sfxVolume, setSfxVolume] = useState(0.75);
+  const [dataSyncStatus, setDataSyncStatus] = useState<string | null>(null);
+  const [isForceUpdating, setIsForceUpdating] = useState(false);
+  const backupFileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleExportShelfBackup = useCallback(async () => {
+    audioManager.playButtonHum();
+    setDataSyncStatus(null);
+    try {
+      const [shelvesDump, booksDump, entriesDump, sessionsDump] = await Promise.all([
+        db.shelves.toArray(),
+        db.books.toArray(),
+        db.entries.toArray(),
+        db.sessions.toArray()
+      ]);
+
+      const payload = {
+        app: 'Shelf',
+        backupFormatVersion: 1,
+        appVersion: APP_BUILD_VERSION,
+        exportedAt: Date.now(),
+        prefs: {
+          theme,
+          bookTiltEnabled,
+          activeShelfId
+        },
+        shelves: shelvesDump,
+        books: booksDump,
+        entries: entriesDump,
+        sessions: sessionsDump
+      };
+
+      const jsonStr = JSON.stringify(payload);
+      const dateStamp = toLocalDateKey(Date.now());
+      const fileName = `shelf-backup-${dateStamp}.json`;
+      const blob = new Blob([jsonStr], { type: 'application/json' });
+
+      // Prefer native iOS Share Sheet ("Save to Files") when available so Home Screen PWAs export reliably
+      let sharedViaNative = false;
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        try {
+          const shareFile = new File([blob], fileName, { type: 'application/json' });
+          if (navigator.canShare?.({ files: [shareFile] })) {
+            await navigator.share({
+              files: [shareFile],
+              title: 'Shelf Library Backup'
+            });
+            sharedViaNative = true;
+          }
+        } catch (err) {
+          // If user simply dismissed the iOS share sheet, stop cleanly without double-downloading
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            return;
+          }
+        }
+      }
+
+      if (!sharedViaNative) {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+      }
+
+      setDataSyncStatus(`✓ Backed up ${booksDump.length} book${booksDump.length === 1 ? '' : 's'}`);
+    } catch {
+      setDataSyncStatus('Could not export backup');
+    }
+  }, [theme, bookTiltEnabled, activeShelfId]);
+
+  const handleImportShelfBackup = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    audioManager.playButtonHum();
+    setDataSyncStatus('Restoring backup…');
+    try {
+      const rawText = await file.text();
+      const parsed = JSON.parse(rawText);
+      if (!parsed || !Array.isArray(parsed.books)) {
+        setDataSyncStatus('Invalid backup file');
+        return;
+      }
+
+      const nextShelves: ShelfCollection[] =
+        Array.isArray(parsed.shelves) && parsed.shelves.length > 0
+          ? parsed.shelves
+          : [{ id: 1, name: 'Main Shelf', createdAt: Date.now() }];
+      const nextBooks: SavedBook[] = parsed.books;
+      const nextEntries: BookPageEntry[] = Array.isArray(parsed.entries) ? parsed.entries : [];
+      const nextSessions: BookReadingSession[] = Array.isArray(parsed.sessions)
+        ? parsed.sessions
+        : [];
+
+      await db.transaction('rw', db.shelves, db.books, db.entries, db.sessions, async () => {
+        await Promise.all([
+          db.shelves.clear(),
+          db.books.clear(),
+          db.entries.clear(),
+          db.sessions.clear()
+        ]);
+        if (nextShelves.length > 0) await db.shelves.bulkPut(nextShelves);
+        if (nextBooks.length > 0) await db.books.bulkPut(nextBooks);
+        if (nextEntries.length > 0) await db.entries.bulkPut(nextEntries);
+        if (nextSessions.length > 0) await db.sessions.bulkPut(nextSessions);
+      });
+
+      const targetShelfId =
+        typeof parsed.prefs?.activeShelfId === 'number'
+          ? parsed.prefs.activeShelfId
+          : (nextShelves[0]?.id ?? 1);
+      setStoredShelfId(targetShelfId);
+      try {
+        localStorage.setItem('books_active_shelf_id', String(targetShelfId));
+      } catch {
+        // ignore
+      }
+
+      if (typeof parsed.prefs?.bookTiltEnabled === 'boolean') {
+        setBookTiltEnabled(parsed.prefs.bookTiltEnabled);
+        try {
+          localStorage.setItem('books_tilt_enabled', parsed.prefs.bookTiltEnabled ? '1' : '0');
+        } catch {
+          // ignore
+        }
+      }
+      if (parsed.prefs?.theme === 'light' || parsed.prefs?.theme === 'dark') {
+        setTheme(parsed.prefs.theme);
+      }
+
+      setSelectedId(null);
+      setEditingBook(null);
+      setDataSyncStatus(`✓ Restored ${nextBooks.length} book${nextBooks.length === 1 ? '' : 's'}`);
+    } catch {
+      setDataSyncStatus('Restore failed — invalid JSON');
+    }
+  }, []);
+
+  const handleForceAppUpdate = useCallback(async () => {
+    audioManager.playButtonHum();
+    setIsForceUpdating(true);
+    setDataSyncStatus('Fetching latest update…');
+    try {
+      if (typeof window !== 'undefined' && 'caches' in window) {
+        const keys = await window.caches.keys();
+        await Promise.all(keys.map((k) => window.caches.delete(k)));
+      }
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.unregister()));
+      }
+      const cleanBase = `${window.location.origin}${window.location.pathname}`;
+      await fetch(`${cleanBase}?v=${Date.now()}`, {
+        cache: 'reload',
+        headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' }
+      }).catch(() => {});
+      window.location.replace(`${cleanBase}?v=${Date.now()}`);
+    } catch {
+      window.location.reload();
+    }
+  }, []);
 
   const [windowWidth, setWindowWidth] = useState(
     typeof window !== 'undefined' ? window.innerWidth : 1200
@@ -1320,11 +1464,11 @@ function MainShelfApp() {
         html, body {
           position: relative;
           width: 100%;
-          height: var(--app-height, 100vh);
-          min-height: var(--app-height, 100vh);
+          height: var(--app-height, 100dvh);
+          min-height: var(--app-height, 100dvh);
           margin: 0;
           padding: 0;
-          overflow: visible;
+          overflow: hidden;
           overscroll-behavior: none;
           background-color: ${isLight ? '#e3d8c7' : '#0e0b09'};
           -webkit-user-select: none;
@@ -1333,8 +1477,8 @@ function MainShelfApp() {
         #root {
           position: relative;
           width: 100%;
-          height: var(--app-height, 100vh);
-          min-height: var(--app-height, 100vh);
+          height: var(--app-height, 100dvh);
+          min-height: var(--app-height, 100dvh);
           margin: 0;
           padding: 0;
           overflow: hidden;
@@ -3807,7 +3951,22 @@ function MainShelfApp() {
               }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 13, fontWeight: 700 }}>Settings</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                  <span style={{ fontSize: 13, fontWeight: 700 }}>Settings</span>
+                  <span
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 600,
+                      color: '#a39a90',
+                      background: 'rgba(255, 248, 240, 0.07)',
+                      border: '1px solid rgba(255, 248, 240, 0.12)',
+                      padding: '1px 6px',
+                      borderRadius: 999
+                    }}
+                  >
+                    {APP_BUILD_VERSION}
+                  </span>
+                </div>
                 <button
                   onClick={() => setIsSettingsOpen(false)}
                   style={{
@@ -3966,6 +4125,112 @@ function MainShelfApp() {
                     audioManager.setSfxVolume(val);
                   }}
                 />
+              </div>
+
+              {/* Library Backup / Restore & Force Update */}
+              <div
+                style={{
+                  background: 'rgba(255, 248, 240, 0.04)',
+                  border: '1px solid rgba(255, 248, 240, 0.10)',
+                  borderRadius: 12,
+                  padding: '9px 11px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 7
+                }}
+              >
+                <input
+                  ref={backupFileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleImportShelfBackup}
+                  style={{ display: 'none' }}
+                />
+
+                <div style={{ display: 'flex', gap: 7 }}>
+                  <button
+                    onClick={handleExportShelfBackup}
+                    style={{
+                      flex: 1,
+                      padding: '7px 8px',
+                      borderRadius: 9,
+                      border: '1px solid rgba(255, 248, 240, 0.16)',
+                      background: 'rgba(255, 248, 240, 0.08)',
+                      color: '#f5f0e8',
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 5
+                    }}
+                  >
+                    <span>💾</span>
+                    <span>Backup</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      audioManager.playButtonHum();
+                      backupFileInputRef.current?.click();
+                    }}
+                    style={{
+                      flex: 1,
+                      padding: '7px 8px',
+                      borderRadius: 9,
+                      border: '1px solid rgba(255, 248, 240, 0.16)',
+                      background: 'rgba(255, 248, 240, 0.08)',
+                      color: '#f5f0e8',
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 5
+                    }}
+                  >
+                    <span>📂</span>
+                    <span>Restore</span>
+                  </button>
+                </div>
+
+                <button
+                  onClick={handleForceAppUpdate}
+                  disabled={isForceUpdating}
+                  style={{
+                    width: '100%',
+                    padding: '7px 10px',
+                    borderRadius: 9,
+                    border: '1px solid rgba(132, 169, 140, 0.38)',
+                    background: 'rgba(132, 169, 140, 0.18)',
+                    color: '#d8ecdc',
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    cursor: isForceUpdating ? 'default' : 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6
+                  }}
+                >
+                  <span>🔄</span>
+                  <span>{isForceUpdating ? 'Updating…' : 'Force Update App'}</span>
+                </button>
+
+                {dataSyncStatus && (
+                  <div
+                    style={{
+                      fontSize: 10.5,
+                      color: dataSyncStatus.startsWith('✓') ? '#b6dfbf' : '#d6b49c',
+                      textAlign: 'center',
+                      fontWeight: 500
+                    }}
+                  >
+                    {dataSyncStatus}
+                  </div>
+                )}
               </div>
             </div>
           )}
