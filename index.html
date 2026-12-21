@@ -25,9 +25,58 @@
 
     <title>Shelf</title>
 
+    <script>
+      (function () {
+        function syncShelfViewportHeight() {
+          var ih = window.innerHeight || document.documentElement.clientHeight || 844;
+          var iw = window.innerWidth || document.documentElement.clientWidth || 390;
+          var ua = navigator.userAgent || '';
+          var isIos =
+            /iPad|iPhone|iPod/.test(ua) ||
+            (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+          var isStandalone =
+            Boolean(navigator.standalone) ||
+            Boolean(
+              window.matchMedia &&
+                (window.matchMedia('(display-mode: standalone)').matches ||
+                  window.matchMedia('(display-mode: fullscreen)').matches)
+            );
+          var h = ih;
+          if (isIos && isStandalone && window.screen) {
+            var sw = window.screen.width || 0;
+            var sh = window.screen.height || 0;
+            var fullH = ih >= iw ? Math.max(sw, sh) : Math.min(sw, sh);
+            if (fullH > ih && fullH - ih <= 120) {
+              h = fullH;
+            }
+          }
+          document.documentElement.style.setProperty('--app-height', h + 'px');
+          document.documentElement.style.height = h + 'px';
+          if (document.body) document.body.style.height = h + 'px';
+          var rootEl = document.getElementById('root');
+          if (rootEl) rootEl.style.height = h + 'px';
+          if (window.scrollY !== 0) window.scrollTo(0, 0);
+        }
+        syncShelfViewportHeight();
+        window.addEventListener('load', function () {
+          syncShelfViewportHeight();
+          setTimeout(syncShelfViewportHeight, 100);
+          setTimeout(syncShelfViewportHeight, 350);
+        });
+        window.addEventListener('resize', syncShelfViewportHeight);
+        window.addEventListener('orientationchange', function () {
+          syncShelfViewportHeight();
+          setTimeout(syncShelfViewportHeight, 120);
+          setTimeout(syncShelfViewportHeight, 350);
+        });
+        window.addEventListener('pageshow', syncShelfViewportHeight);
+      })();
+    </script>
+
     <style>
       :root {
         --font-ui: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        --app-height: 100vh;
       }
       * {
         box-sizing: border-box;
@@ -36,17 +85,14 @@
         -moz-osx-font-smoothing: grayscale;
       }
       html, body {
-        position: fixed;
-        top: 0;
-        left: 0;
-        right: 0;
-        bottom: 0;
+        position: relative;
         width: 100%;
-        height: 100%;
-        min-height: 100dvh;
+        height: var(--app-height, 100vh);
+        min-height: var(--app-height, 100vh);
         margin: 0;
         padding: 0;
-        overflow: hidden;
+        overflow: visible;
+        overscroll-behavior: none;
         background-color: #0e0b09;
         font-family: var(--font-ui);
         -webkit-user-select: none;
@@ -54,32 +100,21 @@
         -webkit-touch-callout: none;
       }
       #root {
-        position: fixed;
-        top: 0;
-        left: 0;
-        right: 0;
-        bottom: 0;
+        position: relative;
         width: 100%;
-        height: 100%;
-        min-height: 100dvh;
+        height: var(--app-height, 100vh);
+        min-height: var(--app-height, 100vh);
         margin: 0;
         padding: 0;
         overflow: hidden;
       }
-      @supports (-webkit-touch-callout: none) {
-        @media (display-mode: standalone), (display-mode: fullscreen) {
-          html, body, #root {
-            height: 100vh !important;
-            min-height: calc(100% + env(safe-area-inset-top, 0px)) !important;
-          }
-        }
-      }
       #initial-loader {
-        position: fixed;
-        inset: 0;
+        position: absolute;
+        top: 0;
+        left: 0;
         width: 100%;
-        height: 100%;
-        background: #0c0a09;
+        height: var(--app-height, 100dvh);
+        background: #0e0b09;
         display: flex;
         flex-direction: column;
         align-items: center;

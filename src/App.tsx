@@ -74,30 +74,34 @@ function formatChronometerDigits(totalSec: number): string {
   return `${mm}:${ss}`;
 }
 
-function computeIosStandaloneFullHeight(): number | null {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') return null;
+function computeExactViewportHeight(): number {
+  if (typeof window === 'undefined') return 844;
+  const ih = window.innerHeight || document.documentElement.clientHeight || 844;
+  const iw = window.innerWidth || document.documentElement.clientWidth || 390;
+  if (typeof navigator === 'undefined') return ih;
+
   const isIos =
     /iPad|iPhone|iPod/.test(navigator.userAgent) ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  if (!isIos) return null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const navStandalone = Boolean((window.navigator as any).standalone);
   const mediaStandalone =
     Boolean(window.matchMedia?.('(display-mode: standalone)').matches) ||
     Boolean(window.matchMedia?.('(display-mode: fullscreen)').matches);
-  if (!navStandalone && !mediaStandalone) return null;
 
-  const sw = window.screen?.width || 0;
-  const sh = window.screen?.height || 0;
-  if (!sw || !sh) return null;
-  const isPortrait = window.innerHeight >= window.innerWidth;
-  const expectedFullH = isPortrait ? Math.max(sw, sh) : Math.min(sw, sh);
-  const diff = expectedFullH - window.innerHeight;
-  // WebKit standalone black-translucent bug subtracts safe-area-inset-top (59px) or bottom (34px) from innerHeight
-  if (diff > 0 && diff <= 120) {
-    return expectedFullH;
+  if (isIos && (navStandalone || mediaStandalone)) {
+    const sw = window.screen?.width || 0;
+    const sh = window.screen?.height || 0;
+    if (sw && sh) {
+      const expectedFullH = ih >= iw ? Math.max(sw, sh) : Math.min(sw, sh);
+      const diff = expectedFullH - ih;
+      // WebKit standalone black-translucent bug subtracts safe-area-inset-top (59px) or bottom (34px) from innerHeight
+      if (diff > 0 && diff <= 120) {
+        return expectedFullH;
+      }
+    }
   }
-  return null;
+  return ih;
 }
 
 type AppTab = 'shelf' | 'shelves' | 'reading-room';
@@ -416,24 +420,42 @@ function MainShelfApp() {
   const [windowWidth, setWindowWidth] = useState(
     typeof window !== 'undefined' ? window.innerWidth : 1200
   );
-  const [windowHeight, setWindowHeight] = useState(
-    typeof window !== 'undefined' ? window.innerHeight : 844
-  );
-  const [iosStandaloneFullHeight, setIosStandaloneFullHeight] = useState<number | null>(() =>
-    computeIosStandaloneFullHeight()
-  );
+  const [windowHeight, setWindowHeight] = useState(() => computeExactViewportHeight());
 
   useEffect(() => {
-    const handleResize = () => {
+    const syncViewportMetrics = () => {
+      const exactH = computeExactViewportHeight();
       setWindowWidth(window.innerWidth);
-      setWindowHeight(window.innerHeight);
-      setIosStandaloneFullHeight(computeIosStandaloneFullHeight());
+      setWindowHeight(exactH);
+      document.documentElement.style.setProperty('--app-height', `${exactH}px`);
+      document.documentElement.style.height = `${exactH}px`;
+      document.body.style.height = `${exactH}px`;
+      const rootEl = document.getElementById('root');
+      if (rootEl) rootEl.style.height = `${exactH}px`;
+      if (window.scrollY !== 0) window.scrollTo(0, 0);
     };
-    window.addEventListener('resize', handleResize);
-    window.addEventListener('orientationchange', handleResize);
+
+    syncViewportMetrics();
+    const onOrientation = () => {
+      syncViewportMetrics();
+      window.setTimeout(syncViewportMetrics, 120);
+      window.setTimeout(syncViewportMetrics, 350);
+    };
+    const onScrollGuard = () => {
+      if (window.scrollY !== 0) window.scrollTo(0, 0);
+    };
+
+    window.addEventListener('resize', syncViewportMetrics);
+    window.addEventListener('orientationchange', onOrientation);
+    window.addEventListener('pageshow', syncViewportMetrics);
+    window.addEventListener('focusout', syncViewportMetrics);
+    window.addEventListener('scroll', onScrollGuard, { passive: true });
     return () => {
-      window.removeEventListener('resize', handleResize);
-      window.removeEventListener('orientationchange', handleResize);
+      window.removeEventListener('resize', syncViewportMetrics);
+      window.removeEventListener('orientationchange', onOrientation);
+      window.removeEventListener('pageshow', syncViewportMetrics);
+      window.removeEventListener('focusout', syncViewportMetrics);
+      window.removeEventListener('scroll', onScrollGuard);
     };
   }, []);
 
@@ -1192,17 +1214,23 @@ function MainShelfApp() {
     []
   );
 
-  const handlePointerMove = (e: React.PointerEvent) => {
-    const x = (e.clientX / window.innerWidth) * 2 - 1;
-    const y = -(e.clientY / window.innerHeight) * 2 + 1;
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const w = rect.width || window.innerWidth || 1;
+    const h = rect.height || windowHeight || window.innerHeight || 1;
+    const x = ((e.clientX - rect.left) / w) * 2 - 1;
+    const y = -((e.clientY - rect.top) / h) * 2 + 1;
     pointerPos.current = { x, y };
   };
 
-  const handleTouchMove = (e: React.TouchEvent) => {
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
     if (e.touches.length > 0) {
       const touch = e.touches[0];
-      const x = (touch.clientX / window.innerWidth) * 2 - 1;
-      const y = -(touch.clientY / window.innerHeight) * 2 + 1;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const w = rect.width || window.innerWidth || 1;
+      const h = rect.height || windowHeight || window.innerHeight || 1;
+      const x = ((touch.clientX - rect.left) / w) * 2 - 1;
+      const y = -((touch.clientY - rect.top) / h) * 2 + 1;
       pointerPos.current = { x, y };
     }
   };
@@ -1273,40 +1301,44 @@ function MainShelfApp() {
       onTouchMove={handleTouchMove}
       style={{
         width: '100%',
-        height: iosStandaloneFullHeight ? `${iosStandaloneFullHeight}px` : '100%',
-        minHeight: iosStandaloneFullHeight ? `${iosStandaloneFullHeight}px` : '100dvh',
-        position: 'fixed',
+        height: `${windowHeight}px`,
+        minHeight: 'var(--app-height, 100dvh)',
+        position: 'absolute',
         top: 0,
         left: 0,
         right: 0,
-        bottom: 0,
         margin: 0,
         padding: 0,
         background: isLight ? '#e3d8c7' : '#0e0b09',
         overflow: 'hidden',
+        overscrollBehavior: 'none',
         touchAction: activeTab === 'shelf' ? 'none' : 'auto',
         transition: 'background 0.5s cubic-bezier(0.4, 0, 0.2, 1)'
       }}
     >
       <style>{`
-        html, body, #root {
+        html, body {
+          position: relative;
           width: 100%;
-          height: 100%;
-          min-height: 100dvh;
+          height: var(--app-height, 100vh);
+          min-height: var(--app-height, 100vh);
           margin: 0;
           padding: 0;
-          overflow: hidden;
+          overflow: visible;
+          overscroll-behavior: none;
           background-color: ${isLight ? '#e3d8c7' : '#0e0b09'};
           -webkit-user-select: none;
           user-select: none;
         }
-        @supports (-webkit-touch-callout: none) {
-          @media (display-mode: standalone), (display-mode: fullscreen) {
-            html, body, #root, .shelf-app-shell {
-              height: 100vh !important;
-              min-height: calc(100% + env(safe-area-inset-top, 0px)) !important;
-            }
-          }
+        #root {
+          position: relative;
+          width: 100%;
+          height: var(--app-height, 100vh);
+          min-height: var(--app-height, 100vh);
+          margin: 0;
+          padding: 0;
+          overflow: hidden;
+          background-color: ${isLight ? '#e3d8c7' : '#0e0b09'};
         }
         .seamless-glass-scroll {
           scrollbar-width: thin;
@@ -1349,9 +1381,12 @@ function MainShelfApp() {
       {isLoading && (
         <div
           style={{
-            position: 'fixed',
-            inset: 0,
-            background: '#0c0a09',
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            right: 0,
+            height: 'var(--app-height, 100dvh)',
+            background: '#0e0b09',
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
@@ -3975,8 +4010,12 @@ function MainShelfApp() {
       {/* 3D SCENE */}
       <div
         style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          right: 0,
           width: '100%',
-          height: '100%',
+          height: `${windowHeight}px`,
           visibility: activeTab === 'shelf' ? 'visible' : 'hidden',
           pointerEvents: activeTab === 'shelf' ? 'auto' : 'none'
         }}

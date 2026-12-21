@@ -308,7 +308,10 @@ export function SpineScannerModal({
       onPointerDown={(e) => e.stopPropagation()}
       style={{
         position: 'fixed',
-        inset: 0,
+        top: 0,
+        left: 0,
+        right: 0,
+        height: 'var(--app-height, 100dvh)',
         background: 'rgba(8, 6, 5, 0.82)',
         backdropFilter: 'blur(16px)',
         display: 'flex',

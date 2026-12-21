@@ -61,6 +61,7 @@ const LAMP_OFF_COLOR = new THREE.Color('#473d34');
 const PUCK_OFF_COLOR = new THREE.Color('#2c241d');
 const PUCK_ON_COLOR = new THREE.Color('#fff7df');
 
+const VEC_ZERO = new THREE.Vector3(0, 0, 0);
 const SCRATCH_VEC_A = new THREE.Vector3();
 const SCRATCH_VEC_B = new THREE.Vector3();
 const SCRATCH_VEC_C = new THREE.Vector3();
@@ -290,34 +291,13 @@ export function CameraController({
     wasIdle.current = isIdle;
   }, [isIdle]);
 
-  useFrame(({ camera, size: frameSize }, delta) => {
+  useFrame(({ camera }, delta) => {
     const dt = Math.min(delta, 0.05);
     const perspCam = camera as THREE.PerspectiveCamera;
     if (Math.abs(perspCam.fov - 45) > 0.04) {
       perspCam.fov = 45;
       perspCam.updateProjectionMatrix();
     }
-
-    const liveAspect = Math.max(0.32, frameSize.width / Math.max(1, frameSize.height));
-    const tanHalfV = Math.tan((22.5 * Math.PI) / 180);
-    const tanHalfH = tanHalfV * liveAspect;
-
-    // Full-viewport placement framing: ensures ALL shelf rows, full bookcase width, AND foreground held book fit simultaneously!
-    const topCaseY = ((totalShelves - 1) / 2) * SHELF_HEIGHT_GAP + 1.65;
-    const bottomCaseY = -((totalShelves - 1) / 2) * SHELF_HEIGHT_GAP - 1.45;
-    const midCaseY = (topCaseY + bottomCaseY) * 0.5;
-    const halfCaseH = (topCaseY - bottomCaseY) * 0.5 + 0.55;
-    const halfCaseW = (SHELF_WIDTH + 0.85) * 0.5;
-    const zShelfFront = 1.25;
-    const zPickWidth = zShelfFront + halfCaseW / Math.max(0.14, tanHalfH * 0.94);
-    const zPickHeight = zShelfFront + halfCaseH / (tanHalfV * 0.66);
-    const targetPickingZ = THREE.MathUtils.clamp(
-      Math.max(13.5, zPickWidth, zPickHeight),
-      13.5,
-      44.0
-    );
-    const pickingLookY = midCaseY - (liveAspect < 0.78 ? 1.55 : 0.45);
-    const pickingCamY = pickingLookY + 0.12;
 
     const targetNeutralX = adaptiveNeutral.camX;
     const targetNeutralY = adaptiveNeutral.camY;
@@ -336,17 +316,12 @@ export function CameraController({
     }
 
     if (isPickingPosition) {
-      camera.position.x = THREE.MathUtils.lerp(camera.position.x, 0, dt * 4.6);
-      camera.position.y = THREE.MathUtils.lerp(camera.position.y, pickingCamY, dt * 4.6);
-      camera.position.z = THREE.MathUtils.lerp(camera.position.z, targetPickingZ, dt * 4.6);
-      SCRATCH_VEC_A.set(0, pickingLookY, 0);
+      camera.position.x = THREE.MathUtils.lerp(camera.position.x, 0, dt * 4);
+      camera.position.y = THREE.MathUtils.lerp(camera.position.y, 0.1, dt * 4);
+      camera.position.z = THREE.MathUtils.lerp(camera.position.z, 13.6, dt * 4);
       if (controlsRef.current) {
-        controlsRef.current.target.lerp(SCRATCH_VEC_A, dt * 4.6);
+        controlsRef.current.target.lerp(VEC_ZERO, dt * 4);
         controlsRef.current.update();
-      } else {
-        dummyRef.current.position.copy(camera.position);
-        dummyRef.current.lookAt(SCRATCH_VEC_A);
-        camera.quaternion.slerp(dummyRef.current.quaternion, dt * 4.6);
       }
     } else if (isSelected) {
       // Stable optical axis at (0, 0.45, 9.0) -> BookMesh projects exact safe-area viewport center & auto-scale!

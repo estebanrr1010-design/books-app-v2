@@ -1831,7 +1831,10 @@ export function ReadingRoomView({
               onClick={() => setExpandedEntry(null)}
               style={{
                 position: 'fixed',
-                inset: 0,
+                top: 0,
+                left: 0,
+                right: 0,
+                height: 'var(--app-height, 100dvh)',
                 background: 'rgba(8, 6, 5, 0.86)',
                 backdropFilter: 'blur(20px)',
                 display: 'flex',

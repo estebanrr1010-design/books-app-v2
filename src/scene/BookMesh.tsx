@@ -29,6 +29,7 @@ const persistentSpineTexCache = new Map<string, THREE.Texture>();
 
 const VEC_ONE = new THREE.Vector3(1, 1, 1);
 const VEC_TINY = new THREE.Vector3(0.01, 0.01, 0.01);
+const VEC_HOLD = new THREE.Vector3(-1.35, -0.75, 5.5);
 const SCRATCH_TARGET = new THREE.Vector3();
 const SCRATCH_SCALE = new THREE.Vector3();
 
@@ -264,7 +265,7 @@ export const BookMesh = React.memo(function BookMesh({
   useLayoutEffect(() => {
     if (!groupRef.current) return;
     if (isPlacing) {
-      groupRef.current.position.set(isMobile ? -0.65 : -1.8, isMobile ? -1.4 : -1.35, isMobile ? 24.0 : 11.0);
+      groupRef.current.position.copy(VEC_HOLD);
     } else {
       groupRef.current.position.set(defaultX, defaultY, 0);
     }
@@ -868,35 +869,15 @@ export const BookMesh = React.memo(function BookMesh({
     }
 
     if (isPlacing) {
-      // Viewport-adaptive foreground hold pose: keeps the held book clearly visible in the lower-left
-      // safe zone without clipping off-screen or obscuring the bookcase slots!
-      const vw = Math.max(320, state.size.width);
-      const vh = Math.max(400, state.size.height);
-      const persp = state.camera as THREE.PerspectiveCamera;
-      const fovRad = ((persp.fov || 45) * Math.PI) / 180;
-      const holdDist = isMobile ? 6.8 : 6.0;
-      const visH = 2 * holdDist * Math.tan(fovRad / 2);
-      const visW = visH * (vw / vh);
-
-      // Compute camera forward axis so held book stays cleanly framed in front of camera even during transition
-      const holdX = state.camera.position.x - visW * (isMobile ? 0.24 : 0.30);
-      const holdY = state.camera.position.y - visH * (isMobile ? 0.25 : 0.24);
-      const holdZ = state.camera.position.z - holdDist;
-
-      SCRATCH_TARGET.set(holdX, holdY, holdZ);
-      const holdScale = isMobile ? 0.84 : 0.96;
-      SCRATCH_SCALE.set(holdScale, holdScale, holdScale);
-
-      groupRef.current.position.lerp(SCRATCH_TARGET, dt * 8.5);
-      groupRef.current.scale.lerp(SCRATCH_SCALE, dt * 8.5);
+      groupRef.current.position.lerp(VEC_HOLD, dt * 7);
+      groupRef.current.scale.lerp(VEC_ONE, dt * 7);
 
       const targetAimX = placementMode === 'dpad' && ghostNormPos ? ghostNormPos.x : pointerPos.current.x;
       const targetAimY = placementMode === 'dpad' && ghostNormPos ? ghostNormPos.y : pointerPos.current.y;
 
-      // 3/4 preview angle (-1.02 rad) reveals BOTH the front cover and spine of the book being placed!
-      const targetRotX = -0.12 + targetAimY * 0.14;
-      const targetRotY = -1.02 - targetAimX * 0.44;
-      const targetRotZ = 0.05 + targetAimX * 0.18;
+      const targetRotX = 0.22 + targetAimY * 0.16;
+      const targetRotY = -0.45 - targetAimX * 1.4;
+      const targetRotZ = 0.08 + targetAimX * 0.35;
 
       groupRef.current.rotation.x = THREE.MathUtils.lerp(groupRef.current.rotation.x, targetRotX, dt * 8);
       groupRef.current.rotation.y = THREE.MathUtils.lerp(groupRef.current.rotation.y, targetRotY, dt * 8);
