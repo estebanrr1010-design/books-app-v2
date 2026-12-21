@@ -604,12 +604,11 @@ function AddBookModalInner({
   return (
     <div
       style={{
-        position: 'fixed',
+        position: 'absolute',
         top: 0,
         left: 0,
         right: 0,
-        bottom: 0,
-        height: '100%',
+        height: 'var(--app-height, 100dvh)',
         background: 'rgba(8, 6, 5, 0.72)',
         backdropFilter: 'blur(14px)',
         display: 'flex',

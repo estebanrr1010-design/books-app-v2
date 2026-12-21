@@ -81,11 +81,33 @@ function formatChronometerDigits(totalSec: number): string {
   return `${mm}:${ss}`;
 }
 
-const APP_BUILD_VERSION = 'v2.7.1';
+const APP_BUILD_VERSION = 'v2.7.2';
 
 function computeExactViewportHeight(): number {
   if (typeof window === 'undefined') return 844;
-  return window.innerHeight || document.documentElement.clientHeight || 844;
+  const innerH = window.innerHeight || document.documentElement.clientHeight || 844;
+  const innerW = window.innerWidth || document.documentElement.clientWidth || 390;
+
+  // In iOS Home Screen standalone mode with viewport-fit=cover, WebKit intermittently reports
+  // innerHeight 59pt short (793 instead of 852 = screen.height - safe-area-inset-top) on reload/launch,
+  // and CSS height:100% / position:fixed ALWAYS uses 793pt. Using the full logical screen height (852pt)
+  // whenever standalone innerH is within 120pt of screen height eliminates the 59pt bottom black bar!
+  const isStandalone =
+    window.matchMedia?.('(display-mode: standalone)').matches === true ||
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (window.navigator as any)?.standalone === true;
+
+  if (isStandalone && window.screen) {
+    const scrW = window.screen.width || 0;
+    const scrH = window.screen.height || 0;
+    const isLandscape = innerW > innerH;
+    const fullLogicalH = isLandscape ? Math.min(scrW, scrH) : Math.max(scrW, scrH);
+    if (fullLogicalH > innerH && fullLogicalH - innerH <= 120) {
+      return fullLogicalH;
+    }
+  }
+
+  return innerH;
 }
 
 type AppTab = 'shelf' | 'shelves' | 'reading-room';
@@ -627,26 +649,26 @@ function MainShelfApp() {
     }
 
     const syncViewportMetrics = () => {
-      const rect = shellRef.current?.getBoundingClientRect();
-      const exactW = Math.round(rect?.width || window.innerWidth || 1200);
-      const exactH = Math.round(rect?.height || computeExactViewportHeight());
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
+
+      const exactW = window.innerWidth || document.documentElement.clientWidth || 1200;
+      const exactH = computeExactViewportHeight();
       setWindowWidth(exactW);
       setWindowHeight(exactH);
       document.documentElement.style.setProperty('--app-height', `${exactH}px`);
+      document.documentElement.style.height = `${exactH}px`;
+      document.body.style.height = `${exactH}px`;
+      const rootEl = document.getElementById('root');
+      if (rootEl) rootEl.style.height = `${exactH}px`;
       if (window.scrollY !== 0 || window.scrollX !== 0) {
         window.scrollTo(0, 0);
       }
     };
 
     syncViewportMetrics();
-
-    let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined' && shellRef.current) {
-      ro = new ResizeObserver(() => {
-        syncViewportMetrics();
-      });
-      ro.observe(shellRef.current);
-    }
+    const t1 = window.setTimeout(syncViewportMetrics, 100);
+    const t2 = window.setTimeout(syncViewportMetrics, 350);
 
     const onOrientation = () => {
       syncViewportMetrics();
@@ -663,7 +685,8 @@ function MainShelfApp() {
     window.addEventListener('focusout', syncViewportMetrics);
     window.addEventListener('scroll', onScrollGuard, { passive: true });
     return () => {
-      ro?.disconnect();
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
       window.removeEventListener('resize', syncViewportMetrics);
       window.removeEventListener('orientationchange', onOrientation);
       window.removeEventListener('pageshow', syncViewportMetrics);
@@ -1536,13 +1559,13 @@ function MainShelfApp() {
       onPointerMove={handlePointerMove}
       onTouchMove={handleTouchMove}
       style={{
-        position: 'fixed',
+        position: 'absolute',
         top: 0,
         left: 0,
         right: 0,
-        bottom: 0,
         width: '100%',
-        height: '100%',
+        height: `${windowHeight}px`,
+        minHeight: 'var(--app-height, 100dvh)',
         margin: 0,
         padding: 0,
         background: isLight ? '#e3d8c7' : '#0e0b09',
@@ -1554,13 +1577,10 @@ function MainShelfApp() {
     >
       <style>{`
         html, body {
-          position: fixed;
-          top: 0;
-          left: 0;
-          right: 0;
-          bottom: 0;
+          position: relative;
           width: 100%;
-          height: 100%;
+          height: var(--app-height, 100dvh);
+          min-height: var(--app-height, 100dvh);
           margin: 0;
           padding: 0;
           overflow: hidden;
@@ -1570,13 +1590,10 @@ function MainShelfApp() {
           user-select: none;
         }
         #root {
-          position: fixed;
-          top: 0;
-          left: 0;
-          right: 0;
-          bottom: 0;
+          position: relative;
           width: 100%;
-          height: 100%;
+          height: var(--app-height, 100dvh);
+          min-height: var(--app-height, 100dvh);
           margin: 0;
           padding: 0;
           overflow: hidden;
@@ -1623,13 +1640,12 @@ function MainShelfApp() {
       {isLoading && (
         <div
           style={{
-            position: 'fixed',
+            position: 'absolute',
             top: 0,
             left: 0,
             right: 0,
-            bottom: 0,
             width: '100%',
-            height: '100%',
+            height: `${windowHeight}px`,
             background: '#0e0b09',
             display: 'flex',
             flexDirection: 'column',
@@ -4448,9 +4464,8 @@ function MainShelfApp() {
           top: 0,
           left: 0,
           right: 0,
-          bottom: 0,
           width: '100%',
-          height: '100%',
+          height: `${windowHeight}px`,
           visibility: activeTab === 'shelf' ? 'visible' : 'hidden',
           pointerEvents: activeTab === 'shelf' ? 'auto' : 'none'
         }}
