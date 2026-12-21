@@ -13,11 +13,16 @@ import { audioManager } from '../audio/SoundSystem';
 import {
   getSharedFloorAssets,
   getSharedLightPoolTexture,
-  getSharedPaperGrainBumpTexture,
-  getSharedWoodAssets
+  getSharedPaperGrainBumpTexture
 } from './pbrAssets';
 import { BookMesh } from './BookMesh';
 import { getSharedPineBoughTexture } from './festiveSkinUtils';
+import {
+  createCurvedAlcoveGeometries,
+  createSculptedArmchairGeometries,
+  createTurbulentFireMaterial,
+  getSharedCozyParlorPbrAssets
+} from './cozyFireplaceAssets';
 import {
   MAX_FLIP_SHEETS,
   createArchGuideLineGeometry,
@@ -68,16 +73,83 @@ const DARK_TABLE_TRIM = new THREE.Color('#5a3e2b');
 const LIGHT_TABLE_TRIM = new THREE.Color('#cfaF8b');
 const DARK_BLOTTER = new THREE.Color('#231e1a');
 const LIGHT_BLOTTER = new THREE.Color('#342c26');
-const DARK_STUDY_WAINSCOT = new THREE.Color('#4a3424');
-const LIGHT_STUDY_WAINSCOT = new THREE.Color('#b69370');
-const DARK_STUDY_WALL = new THREE.Color('#211914');
-const LIGHT_STUDY_WALL = new THREE.Color('#dfd3c1');
+const DARK_STUDY_WAINSCOT = new THREE.Color('#7a5338');
+const LIGHT_STUDY_WAINSCOT = new THREE.Color('#b88e68');
+const DARK_STUDY_WALL = new THREE.Color('#68452d');
+const LIGHT_STUDY_WALL = new THREE.Color('#a87f5a');
+const DARK_MANTEL_WOOD = new THREE.Color('#6e482f');
+const LIGHT_MANTEL_WOOD = new THREE.Color('#a67c56');
+const DARK_ARMCHAIR_LEATHER = new THREE.Color('#a86840');
+const LIGHT_ARMCHAIR_LEATHER = new THREE.Color('#ba764c');
+const DARK_PARLOR_FLOOR = new THREE.Color('#5a402c');
+const LIGHT_PARLOR_FLOOR = new THREE.Color('#ccb396');
 const STUDY_BULB_LIT = new THREE.Color('#ffe3a6');
 const STUDY_BULB_OFF = new THREE.Color('#c2b7a6');
 const LAMP_SHADE_ON = new THREE.Color('#f7d89c');
 const LAMP_SHADE_OFF = new THREE.Color('#e5ddd0');
 const LAMP_BULB_ON = new THREE.Color('#fff5d6');
 const LAMP_BULB_OFF = new THREE.Color('#cfc8bc');
+const HEARTH_LIGHT_COLOR = new THREE.Color('#ff8c38');
+const STUDY_FILL_COLOR = new THREE.Color('#ffe2b8');
+
+const DOF_PASS_VERTEX_SHADER = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = vec4(position.xy, 0.999, 1.0);
+  }
+`;
+
+const DOF_HORIZ_FRAGMENT_SHADER = /* glsl */ `
+  uniform sampler2D uInputTex;
+  uniform float uStepX;
+  varying vec2 vUv;
+
+  vec3 warmCompressHDR(vec3 c) {
+    float peak = max(c.r, max(c.g, c.b));
+    return c / (1.0 + max(0.0, peak - 2.65) * 0.34);
+  }
+
+  void main() {
+    vec3 acc = warmCompressHDR(texture2D(uInputTex, vUv).rgb);
+    float wSum = 1.0;
+
+    for (int i = 1; i <= 8; i++) {
+      float fi = float(i);
+      float off = (fi * 1.46 - 0.32) * uStepX;
+      float w = exp(-(fi * fi) / 16.4) * 2.0;
+      acc += warmCompressHDR(texture2D(uInputTex, vec2(clamp(vUv.x + off, 0.002, 0.998), vUv.y)).rgb) * w;
+      acc += warmCompressHDR(texture2D(uInputTex, vec2(clamp(vUv.x - off, 0.002, 0.998), vUv.y)).rgb) * w;
+      wSum += w * 2.0;
+    }
+
+    gl_FragColor = vec4(acc / wSum, 1.0);
+  }
+`;
+
+const DOF_COMPOSITE_FRAGMENT_SHADER = /* glsl */ `
+  uniform sampler2D uHorizTex;
+  uniform float uStepY;
+  varying vec2 vUv;
+
+  void main() {
+    vec3 acc = texture2D(uHorizTex, vUv).rgb;
+    float wSum = 1.0;
+
+    for (int i = 1; i <= 8; i++) {
+      float fi = float(i);
+      float off = (fi * 1.46 - 0.32) * uStepY;
+      float w = exp(-(fi * fi) / 16.4) * 2.0;
+      acc += texture2D(uHorizTex, vec2(vUv.x, clamp(vUv.y + off, 0.002, 0.998))).rgb * w;
+      acc += texture2D(uHorizTex, vec2(vUv.x, clamp(vUv.y - off, 0.002, 0.998))).rgb * w;
+      wSum += w * 2.0;
+    }
+
+    gl_FragColor = vec4(acc / wSum, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
 
 // Neutral main shelf focus target
 const VEC_SHELF_NEUTRAL_LOOK = new THREE.Vector3(0, 0, 0);
@@ -468,18 +540,25 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
     schedulePrewarmTablePageTextures();
   }, []);
   const studyAssets = useMemo(() => getSharedStudyTableAssets(), []);
+  const parlorPbr = useMemo(() => getSharedCozyParlorPbrAssets(), []);
   const floorAssets = useMemo(() => getSharedFloorAssets(), []);
-  const woodAssets = useMemo(() => getSharedWoodAssets(), []);
   const paperBump = useMemo(() => getSharedPaperGrainBumpTexture(), []);
   const lightPoolTex = useMemo(() => getSharedLightPoolTexture(), []);
   const lampGeoms = useMemo(() => createTurnedLampGeometries(), []);
+  const armchairGeoms = useMemo(() => createSculptedArmchairGeometries(), []);
+  const alcoveGeoms = useMemo(
+    () => createCurvedAlcoveGeometries(17.55, 7.85, 10.15, 4.05, 10.5),
+    []
+  );
 
   useEffect(() => {
     return () => {
       lampGeoms.baseGeom.dispose();
       lampGeoms.shadeGeom.dispose();
+      armchairGeoms.dispose();
+      alcoveGeoms.dispose();
     };
-  }, [lampGeoms]);
+  }, [lampGeoms, armchairGeoms, alcoveGeoms]);
 
   const floorY = getBookcaseFloorY(totalShelves);
   const tableTopY = floorY + TABLE_SURFACE_OFFSET_Y;
@@ -568,21 +647,225 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       depthWrite: false
     });
 
-    const studyWainscotMat = new THREE.MeshStandardMaterial({
-      map: woodAssets.backMap,
-      bumpMap: woodAssets.backBump,
-      bumpScale: 0.024,
+    const parlorFloorMat = new THREE.MeshPhysicalMaterial({
+      map: floorAssets.floorMap,
+      bumpMap: floorAssets.floorBump,
+      bumpScale: 0.026,
+      roughnessMap: floorAssets.floorRoughness,
+      color: DARK_PARLOR_FLOOR.clone(),
+      roughness: 0.42,
+      metalness: 0.02,
+      clearcoat: 0.22,
+      clearcoatRoughness: 0.42
+    });
+
+    const studyWainscotMat = new THREE.MeshPhysicalMaterial({
+      map: parlorPbr.boiserieMap,
+      normalMap: parlorPbr.boiserieNormal,
+      normalScale: new THREE.Vector2(0.75, 0.75),
       color: DARK_STUDY_WAINSCOT.clone(),
-      roughness: 0.62,
+      roughness: 0.50,
+      metalness: 0.02,
+      clearcoat: 0.14,
+      clearcoatRoughness: 0.46,
+      side: THREE.DoubleSide
+    });
+
+    const studyUpperWallMat = new THREE.MeshPhysicalMaterial({
+      map: parlorPbr.boiserieMap,
+      normalMap: parlorPbr.boiserieNormal,
+      normalScale: new THREE.Vector2(0.68, 0.68),
+      color: DARK_STUDY_WALL.clone(),
+      roughness: 0.68,
+      metalness: 0.01,
+      clearcoat: 0.03,
+      clearcoatRoughness: 0.65,
+      side: THREE.DoubleSide
+    });
+
+    const mantelWoodMat = new THREE.MeshPhysicalMaterial({
+      map: studyAssets.deskWoodMap,
+      bumpMap: studyAssets.deskWoodBump,
+      bumpScale: 0.022,
+      roughnessMap: studyAssets.deskWoodRough,
+      color: DARK_MANTEL_WOOD.clone(),
+      emissive: new THREE.Color('#2a1205'),
+      emissiveIntensity: 0.16,
+      roughness: 0.36,
+      metalness: 0.03,
+      clearcoat: 0.24,
+      clearcoatRoughness: 0.36
+    });
+
+    const maroonRugMat = new THREE.MeshStandardMaterial({
+      map: parlorPbr.rugMap,
+      normalMap: parlorPbr.rugNormal,
+      normalScale: new THREE.Vector2(0.95, 0.95),
+      roughnessMap: parlorPbr.rugRough,
+      color: '#c43844',
+      roughness: 0.92,
+      metalness: 0.0
+    });
+
+    const rugFringeMat = new THREE.MeshStandardMaterial({
+      color: '#dfd0b4',
+      bumpMap: paperBump,
+      bumpScale: 0.015,
+      roughness: 0.90
+    });
+
+    const hearthStoneMat = new THREE.MeshStandardMaterial({
+      map: parlorPbr.stoneMap,
+      normalMap: parlorPbr.stoneNormal,
+      normalScale: new THREE.Vector2(0.95, 0.95),
+      roughnessMap: parlorPbr.stoneRough,
+      color: '#b29b88',
+      emissive: new THREE.Color('#3b1807'),
+      emissiveIntensity: 0.18,
+      roughness: 0.78,
+      metalness: 0.02
+    });
+
+    const fireboxBrickMat = new THREE.MeshStandardMaterial({
+      map: parlorPbr.stoneMap,
+      normalMap: parlorPbr.stoneNormal,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      color: '#1b130f',
+      emissive: new THREE.Color('#5c1f06'),
+      emissiveIntensity: 0.55,
+      roughness: 0.92
+    });
+
+    const castIronMat = new THREE.MeshStandardMaterial({
+      color: '#1e1b19',
+      roughnessMap: studyAssets.brassRough,
+      roughness: 0.44,
+      metalness: 0.78
+    });
+
+    const charredLogMat = new THREE.MeshStandardMaterial({
+      map: parlorPbr.barkMap,
+      normalMap: parlorPbr.barkNormal,
+      normalScale: new THREE.Vector2(0.9, 0.9),
+      emissiveMap: parlorPbr.barkEmissive,
+      emissive: new THREE.Color('#ff6e1a'),
+      emissiveIntensity: 1.55,
+      color: '#3b281c',
+      roughness: 0.88
+    });
+
+    const splitLogEndMat = new THREE.MeshStandardMaterial({
+      color: '#c29666',
+      bumpMap: studyAssets.deskWoodBump,
+      bumpScale: 0.022,
+      roughness: 0.80
+    });
+
+    const emberBedMat = new THREE.MeshBasicMaterial({
+      map: parlorPbr.coalBedMap,
+      color: '#ff8a36',
+      transparent: true,
+      opacity: 0.98,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+
+    const fireShaderMats = [
+      createTurbulentFireMaterial(0.17, 2.25),
+      createTurbulentFireMaterial(1.43, 2.05),
+      createTurbulentFireMaterial(2.89, 2.15),
+      createTurbulentFireMaterial(4.31, 1.85)
+    ];
+
+    const sparkMat = new THREE.MeshBasicMaterial({
+      map: parlorPbr.sparkMap,
+      color: '#ffcc6e',
+      transparent: true,
+      opacity: 0.94,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide
+    });
+
+    const fireFloorPoolMat = new THREE.MeshBasicMaterial({
+      map: lightPoolTex,
+      color: '#ff8d38',
+      transparent: true,
+      opacity: 0.52,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+
+    const sconceGlassMat = new THREE.MeshStandardMaterial({
+      map: studyAssets.shadeMap,
+      color: '#ffebc4',
+      emissive: new THREE.Color('#ffb85c'),
+      emissiveIntensity: 1.35,
+      roughness: 0.28,
+      metalness: 0.02
+    });
+
+    const sconceWallPoolMat = new THREE.MeshBasicMaterial({
+      map: lightPoolTex,
+      color: '#ffc675',
+      transparent: true,
+      opacity: 0.44,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+
+    const paintingMat = new THREE.MeshStandardMaterial({
+      map: parlorPbr.paintingMap,
+      bumpMap: paperBump,
+      bumpScale: 0.006,
+      roughness: 0.52,
+      metalness: 0.04
+    });
+
+    // Rich full-grain distressed chestnut / cognac brown aniline leather (satin-matte finish — zero flickering mirror glints!)
+    const armchairLeatherMat = new THREE.MeshPhysicalMaterial({
+      map: parlorPbr.leatherMap,
+      normalMap: parlorPbr.leatherNormal,
+      normalScale: new THREE.Vector2(0.36, 0.36),
+      roughnessMap: parlorPbr.leatherRough,
+      color: DARK_ARMCHAIR_LEATHER.clone(),
+      roughness: 0.66,
+      metalness: 0.0,
+      envMapIntensity: 0.28,
+      clearcoat: 0.0,
+      sheen: 0.32,
+      sheenRoughness: 0.68,
+      sheenColor: new THREE.Color('#c87b45')
+    });
+
+    const armchairTuftedLeatherMat = new THREE.MeshPhysicalMaterial({
+      map: parlorPbr.tuftedLeatherMap,
+      normalMap: parlorPbr.tuftedLeatherNormal,
+      normalScale: new THREE.Vector2(0.42, 0.42),
+      roughnessMap: parlorPbr.tuftedLeatherRough,
+      color: DARK_ARMCHAIR_LEATHER.clone(),
+      roughness: 0.68,
+      metalness: 0.0,
+      envMapIntensity: 0.26,
+      clearcoat: 0.0,
+      sheen: 0.32,
+      sheenRoughness: 0.68,
+      sheenColor: new THREE.Color('#c87b45')
+    });
+
+    const armchairPillowMat = new THREE.MeshStandardMaterial({
+      bumpMap: paperBump,
+      bumpScale: 0.014,
+      color: '#5a1822',
+      roughness: 0.84,
       metalness: 0.01
     });
 
-    const studyUpperWallMat = new THREE.MeshStandardMaterial({
+    const armchairThrowMat = new THREE.MeshStandardMaterial({
       bumpMap: paperBump,
-      bumpScale: 0.006,
-      color: DARK_STUDY_WALL.clone(),
-      roughness: 0.86,
-      metalness: 0.01
+      bumpScale: 0.016,
+      color: '#d8c5aa',
+      roughness: 0.88
     });
 
     const pineTex = getSharedPineBoughTexture();
@@ -631,8 +914,28 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       lampBulbMat,
       lampPoolMat,
       shadowMat,
+      parlorFloorMat,
       studyWainscotMat,
       studyUpperWallMat,
+      mantelWoodMat,
+      maroonRugMat,
+      rugFringeMat,
+      hearthStoneMat,
+      fireboxBrickMat,
+      castIronMat,
+      charredLogMat,
+      splitLogEndMat,
+      emberBedMat,
+      fireShaderMats,
+      sparkMat,
+      fireFloorPoolMat,
+      sconceGlassMat,
+      sconceWallPoolMat,
+      paintingMat,
+      armchairLeatherMat,
+      armchairTuftedLeatherMat,
+      armchairPillowMat,
+      armchairThrowMat,
       festivePineMat,
       festiveBerryMat,
       festiveBulbMat,
@@ -648,15 +951,35 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
         lampBulbMat.dispose();
         lampPoolMat.dispose();
         shadowMat.dispose();
+        parlorFloorMat.dispose();
         studyWainscotMat.dispose();
         studyUpperWallMat.dispose();
+        mantelWoodMat.dispose();
+        maroonRugMat.dispose();
+        rugFringeMat.dispose();
+        hearthStoneMat.dispose();
+        fireboxBrickMat.dispose();
+        castIronMat.dispose();
+        charredLogMat.dispose();
+        splitLogEndMat.dispose();
+        emberBedMat.dispose();
+        fireShaderMats.forEach((m) => m.dispose());
+        sparkMat.dispose();
+        fireFloorPoolMat.dispose();
+        sconceGlassMat.dispose();
+        sconceWallPoolMat.dispose();
+        paintingMat.dispose();
+        armchairLeatherMat.dispose();
+        armchairTuftedLeatherMat.dispose();
+        armchairPillowMat.dispose();
+        armchairThrowMat.dispose();
         festivePineMat.dispose();
         festiveBerryMat.dispose();
         festiveBulbMat.dispose();
         festiveHaloMat.dispose();
       }
     };
-  }, [studyAssets, floorAssets, woodAssets, paperBump, lightPoolTex]);
+  }, [studyAssets, parlorPbr, floorAssets, paperBump, lightPoolTex]);
 
   useEffect(() => {
     return () => {
@@ -666,7 +989,18 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
 
   const lampFillPointRef = useRef<THREE.PointLight>(null!);
   const studyWallFillRef = useRef<THREE.PointLight>(null!);
+  const parlorKeyLightRef = useRef<THREE.PointLight>(null!);
   const studyBackdropGroupRef = useRef<THREE.Group>(null!);
+  const foregroundTableGroupRef = useRef<THREE.Group>(null!);
+  const dofQuadMeshRef = useRef<THREE.Mesh>(null!);
+  const libraryFloorMeshRef = useRef<THREE.Object3D | null>(null);
+  const mainShelfGroupRef = useRef<THREE.Object3D | null>(null);
+  const fallingSnowObjsRef = useRef<THREE.Object3D[]>([]);
+  const sparkMeshRefs = useRef<Array<THREE.Mesh | null>>([]);
+  const firePoolMeshRef = useRef<THREE.Mesh>(null!);
+  const emberBedMeshRef = useRef<THREE.Mesh>(null!);
+  const dofBlurProgressRef = useRef(0);
+  const dofCaptureAccumRef = useRef(1);
   const flyingBookWrapRef = useRef<THREE.Group>(null!);
   const tableOpenBookGroupRef = useRef<THREE.Group>(null!);
   const leftStackMeshRef = useRef<THREE.Mesh>(null!);
@@ -958,6 +1292,94 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       openBookMats.dispose();
     };
   }, [openBookMats]);
+
+  // Real-time separable 2D HDR Gaussian Bokeh Depth-of-Field pipeline for the cozy fireplace parlor backdrop!
+  const dofPipeline = useMemo(() => {
+    const rtOpts: THREE.RenderTargetOptions = {
+      type: THREE.HalfFloatType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      generateMipmaps: false,
+      depthBuffer: true
+    };
+    const sceneRT = new THREE.WebGLRenderTarget(380, 660, {
+      ...rtOpts,
+      samples: 4
+    });
+    const horizRT = new THREE.WebGLRenderTarget(380, 660, {
+      ...rtOpts,
+      depthBuffer: false
+    });
+
+    const horizMat = new THREE.ShaderMaterial({
+      vertexShader: DOF_PASS_VERTEX_SHADER,
+      fragmentShader: DOF_HORIZ_FRAGMENT_SHADER,
+      uniforms: {
+        uInputTex: { value: sceneRT.texture },
+        uStepX: { value: 1 / 380 }
+      },
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false
+    });
+
+    const compositeMat = new THREE.ShaderMaterial({
+      vertexShader: DOF_PASS_VERTEX_SHADER,
+      fragmentShader: DOF_COMPOSITE_FRAGMENT_SHADER,
+      uniforms: {
+        uHorizTex: { value: horizRT.texture },
+        uStepY: { value: 1 / 660 }
+      },
+      transparent: false,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: true
+    });
+
+    const quadGeom = new THREE.PlaneGeometry(2, 2);
+    const horizScene = new THREE.Scene();
+    horizScene.add(new THREE.Mesh(quadGeom, horizMat));
+    const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+    return {
+      sceneRT,
+      horizRT,
+      horizMat,
+      compositeMat,
+      quadGeom,
+      horizScene,
+      orthoCam,
+      dispose: () => {
+        sceneRT.dispose();
+        horizRT.dispose();
+        horizMat.dispose();
+        compositeMat.dispose();
+        quadGeom.dispose();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (libraryFloorMeshRef.current) {
+        libraryFloorMeshRef.current.visible = true;
+      }
+      if (mainShelfGroupRef.current) {
+        mainShelfGroupRef.current.visible = true;
+      }
+      for (let i = 0; i < fallingSnowObjsRef.current.length; i++) {
+        fallingSnowObjsRef.current[i].visible = true;
+      }
+      audioManager.setFireplaceActive(false);
+      dofPipeline.dispose();
+    };
+  }, [dofPipeline]);
+
+  // Synchronize soothing crackling fireplace audio with active reading table sessions
+  useEffect(() => {
+    const isReadingSession = stage === 'reading-active' || stage === 'confirm-stop';
+    audioManager.setFireplaceActive(isReadingSession);
+  }, [stage]);
 
   const activeChoiceHighlightRef = useRef<'timer' | 'stopwatch' | null>(null);
   useEffect(() => {
@@ -1346,12 +1768,14 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
     }
   };
 
-  useFrame(({ camera, size }, delta) => {
+  useFrame((state, delta) => {
+    const { camera, size } = state;
     const dt = Math.min(delta, 0.05);
     const tp = themeProgressRef.current;
     const isActive = stage !== 'idle';
+    const nowTime = state.clock.elapsedTime;
 
-    // 1. Update Reading Table & Study Lamp materials + constant-count lights (0 shader recompile on Timer click!)
+    // 1. Update Reading Table, Cozy Hearth & Study Lamp materials + constant-count lights (0 shader recompile on Timer click!)
     if (
       Math.abs(tp - lastThemeRef.current) > 0.0005 ||
       isActive !== lastStageActiveRef.current
@@ -1361,8 +1785,12 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       tableMats.tableWood.color.lerpColors(DARK_TABLE_WOOD, LIGHT_TABLE_WOOD, tp);
       tableMats.tableTrim.color.lerpColors(DARK_TABLE_TRIM, LIGHT_TABLE_TRIM, tp);
       tableMats.blotterMat.color.lerpColors(DARK_BLOTTER, LIGHT_BLOTTER, tp);
+      tableMats.parlorFloorMat.color.lerpColors(DARK_PARLOR_FLOOR, LIGHT_PARLOR_FLOOR, tp);
       tableMats.studyWainscotMat.color.lerpColors(DARK_STUDY_WAINSCOT, LIGHT_STUDY_WAINSCOT, tp);
       tableMats.studyUpperWallMat.color.lerpColors(DARK_STUDY_WALL, LIGHT_STUDY_WALL, tp);
+      tableMats.mantelWoodMat.color.lerpColors(DARK_MANTEL_WOOD, LIGHT_MANTEL_WOOD, tp);
+      tableMats.armchairLeatherMat.color.lerpColors(DARK_ARMCHAIR_LEATHER, LIGHT_ARMCHAIR_LEATHER, tp);
+      tableMats.armchairTuftedLeatherMat.color.lerpColors(DARK_ARMCHAIR_LEATHER, LIGHT_ARMCHAIR_LEATHER, tp);
       tableMats.shadowMat.opacity = THREE.MathUtils.lerp(0.66, 0.30, tp);
 
       const lampOnFactor = Math.max(0, 1 - tp * 1.18);
@@ -1371,6 +1799,8 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       tableMats.lampInnerLinerMat.emissiveIntensity = 0.90 * lampOnFactor;
       tableMats.lampBulbMat.color.lerpColors(LAMP_BULB_OFF, LAMP_BULB_ON, lampOnFactor);
       tableMats.lampPoolMat.opacity = 0.52 * lampOnFactor;
+      tableMats.sconceGlassMat.emissiveIntensity = THREE.MathUtils.lerp(1.45, 0.45, tp);
+      tableMats.sconceWallPoolMat.opacity = THREE.MathUtils.lerp(0.46, 0.14, tp);
       tableMats.festiveBulbMat.color.lerpColors(STUDY_BULB_OFF, STUDY_BULB_LIT, lampOnFactor);
       tableMats.festiveBulbMat.emissiveIntensity = 1.75 * lampOnFactor;
       tableMats.festiveHaloMat.opacity = 0.56 * lampOnFactor;
@@ -1379,15 +1809,182 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       if (lampFillPointRef.current) {
         lampFillPointRef.current.intensity = isActive ? 3.85 * lampOnFactor : 0;
       }
-      if (studyWallFillRef.current) {
-        studyWallFillRef.current.intensity = isActive
-          ? THREE.MathUtils.lerp(2.25, 3.15, tp)
+      if (parlorKeyLightRef.current) {
+        parlorKeyLightRef.current.intensity = isActive
+          ? THREE.MathUtils.lerp(10.5, 14.5, tp)
           : 0;
       }
     }
 
-    if (studyBackdropGroupRef.current) {
-      studyBackdropGroupRef.current.visible = isActive && camera.position.z < 23.2;
+    // Live turbulent GLSL crackling fire, glowing bark fissures, rising sparks & calm, flicker-free warm hearth glow!
+    if (isActive) {
+      // Gentle, slow organic hearth breath so room furniture & leather never strobe or flicker!
+      const calmHearthBreath =
+        Math.sin(nowTime * 1.85) * 0.32 +
+        Math.sin(nowTime * 3.10 + 1.2) * 0.18;
+
+      if (studyWallFillRef.current) {
+        const baseHearthInt = THREE.MathUtils.lerp(15.2, 9.5, tp);
+        studyWallFillRef.current.color.lerpColors(HEARTH_LIGHT_COLOR, STUDY_FILL_COLOR, tp * 0.22);
+        studyWallFillRef.current.intensity = Math.max(3.0, baseHearthInt + calmHearthBreath * 0.65);
+      }
+      tableMats.mantelWoodMat.emissiveIntensity = THREE.MathUtils.lerp(0.15, 0.04, tp);
+      tableMats.hearthStoneMat.emissiveIntensity = THREE.MathUtils.lerp(0.19, 0.06, tp);
+      tableMats.charredLogMat.emissiveIntensity = 1.48 + calmHearthBreath * 0.16;
+
+      for (let i = 0; i < tableMats.fireShaderMats.length; i++) {
+        const fm = tableMats.fireShaderMats[i];
+        fm.uniforms.uTime.value = nowTime;
+        fm.uniforms.uIntensity.value = (2.02 - i * 0.11) + calmHearthBreath * 0.12;
+      }
+
+      if (firePoolMeshRef.current) {
+        tableMats.fireFloorPoolMat.opacity =
+          THREE.MathUtils.lerp(0.55, 0.30, tp) + calmHearthBreath * 0.035;
+      }
+
+      if (emberBedMeshRef.current) {
+        tableMats.emberBedMat.opacity = 0.90 + Math.sin(nowTime * 2.6) * 0.06;
+      }
+
+      for (let i = 0; i < sparkMeshRefs.current.length; i++) {
+        const sp = sparkMeshRefs.current[i];
+        if (!sp) continue;
+        const speed = 0.42 + (i % 5) * 0.08;
+        const cycle = (nowTime * speed + i * 0.19) % 1;
+        const spreadX = ((i * 37) % 11 - 5) * 0.15;
+        const curlX = Math.sin(cycle * Math.PI * 2.8 + i * 1.9) * 0.16;
+        sp.position.set(
+          spreadX + curlX,
+          1.12 + cycle * 2.25,
+          -0.06 + ((i % 3) - 1) * 0.10
+        );
+        const fade = Math.sin(cycle * Math.PI);
+        sp.scale.setScalar(0.045 + fade * 0.065);
+      }
+    } else {
+      if (studyWallFillRef.current && studyWallFillRef.current.intensity !== 0) {
+        studyWallFillRef.current.intensity = 0;
+      }
+      if (parlorKeyLightRef.current && parlorKeyLightRef.current.intensity !== 0) {
+        parlorKeyLightRef.current.intensity = 0;
+      }
+    }
+
+    if (!libraryFloorMeshRef.current || !mainShelfGroupRef.current) {
+      state.scene.traverse((obj) => {
+        if (obj.userData?.isLibraryFloor) {
+          libraryFloorMeshRef.current = obj;
+        } else if (obj.userData?.isMainShelfGroup) {
+          mainShelfGroupRef.current = obj;
+        }
+      });
+    }
+
+    const resetBackdropDofToSharp = (keepBackdropVisible: boolean) => {
+      dofBlurProgressRef.current = 0;
+      dofCaptureAccumRef.current = 1;
+      if (dofQuadMeshRef.current) dofQuadMeshRef.current.visible = false;
+      if (libraryFloorMeshRef.current) libraryFloorMeshRef.current.visible = true;
+      if (mainShelfGroupRef.current) mainShelfGroupRef.current.visible = true;
+      if (fallingSnowObjsRef.current.length > 0) {
+        for (let i = 0; i < fallingSnowObjsRef.current.length; i++) {
+          fallingSnowObjsRef.current[i].visible = true;
+        }
+        fallingSnowObjsRef.current = [];
+      }
+      if (studyBackdropGroupRef.current) {
+        studyBackdropGroupRef.current.visible = keepBackdropVisible && camera.position.z < 27.5;
+      }
+    };
+
+    const applyBackdropDofAfterCamera = (isCamMoving: boolean, targetBlurStrength: number) => {
+      if (
+        targetBlurStrength <= 0.012 ||
+        !studyBackdropGroupRef.current ||
+        !foregroundTableGroupRef.current ||
+        !dofQuadMeshRef.current
+      ) {
+        resetBackdropDofToSharp(isActive);
+        return;
+      }
+
+      dofBlurProgressRef.current = THREE.MathUtils.damp(
+        dofBlurProgressRef.current,
+        targetBlurStrength,
+        isCamMoving ? 9.5 : 5.5,
+        dt
+      );
+      const blurStrength = Math.max(0.06, dofBlurProgressRef.current);
+
+      // Update smoothly without 30fps temporal aliasing against fire motion!
+      dofCaptureAccumRef.current += dt;
+      if (isCamMoving || dofCaptureAccumRef.current >= 1 / 45) {
+        dofCaptureAccumRef.current = 0;
+
+        state.gl.getDrawingBufferSize(DOF_DRAW_SIZE_SCRATCH);
+        const minEdge = Math.max(1, Math.min(DOF_DRAW_SIZE_SCRATCH.x, DOF_DRAW_SIZE_SCRATCH.y));
+        const rtScale = THREE.MathUtils.clamp(580 / minEdge, 0.40, 0.68);
+        const targetW = THREE.MathUtils.clamp(Math.round(DOF_DRAW_SIZE_SCRATCH.x * rtScale), 340, 980);
+        const targetH = THREE.MathUtils.clamp(Math.round(DOF_DRAW_SIZE_SCRATCH.y * rtScale), 340, 980);
+        if (
+          Math.abs(dofPipeline.sceneRT.width - targetW) > 8 ||
+          Math.abs(dofPipeline.sceneRT.height - targetH) > 8
+        ) {
+          dofPipeline.sceneRT.setSize(targetW, targetH);
+          dofPipeline.horizRT.setSize(targetW, targetH);
+        }
+
+        // Render receding shelf + cozy curved fireplace parlor + floor into MSAA HDR bokeh target while hiding sharp foreground table & book
+        studyBackdropGroupRef.current.visible = true;
+        if (libraryFloorMeshRef.current) libraryFloorMeshRef.current.visible = true;
+        if (mainShelfGroupRef.current) mainShelfGroupRef.current.visible = true;
+        foregroundTableGroupRef.current.visible = false;
+        dofQuadMeshRef.current.visible = false;
+
+        state.scene.traverse((obj) => {
+          if (obj.userData?.isFallingSnow && obj.visible) {
+            obj.visible = false;
+            if (!fallingSnowObjsRef.current.includes(obj)) {
+              fallingSnowObjsRef.current.push(obj);
+            }
+          }
+        });
+
+        const prevRT = state.gl.getRenderTarget();
+        const prevAutoClear = state.gl.autoClear;
+        state.gl.autoClear = true;
+
+        state.gl.setRenderTarget(dofPipeline.sceneRT);
+        state.gl.clear();
+        state.gl.render(state.scene, camera);
+
+        dofPipeline.horizMat.uniforms.uStepX.value =
+          (1 / dofPipeline.sceneRT.width) * blurStrength;
+        state.gl.setRenderTarget(dofPipeline.horizRT);
+        state.gl.clear();
+        state.gl.render(dofPipeline.horizScene, dofPipeline.orthoCam);
+
+        state.gl.setRenderTarget(prevRT);
+        state.gl.autoClear = prevAutoClear;
+
+        dofPipeline.compositeMat.uniforms.uStepY.value =
+          (1 / dofPipeline.horizRT.height) * blurStrength;
+      }
+
+      for (let i = 0; i < fallingSnowObjsRef.current.length; i++) {
+        fallingSnowObjsRef.current[i].visible = false;
+      }
+
+      foregroundTableGroupRef.current.visible = true;
+      studyBackdropGroupRef.current.visible = false;
+      if (libraryFloorMeshRef.current) libraryFloorMeshRef.current.visible = false;
+      if (mainShelfGroupRef.current) mainShelfGroupRef.current.visible = false;
+      dofQuadMeshRef.current.visible = true;
+    };
+
+    if (!isActive || !session) {
+      resetBackdropDofToSharp(false);
     }
 
     // 2. Stage & Lab Replay / Camera Preset transition bookkeeping
@@ -1559,6 +2156,10 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
         controlsRef.current.target.copy(curLookTargetRef.current);
       }
 
+      // Start soft rack-focus blur early during the flight (u = 0.14 -> 0.40) behind the razor-sharp flying book!
+      const arrivalTableBlur = smoothstepRange(0.14, 0.40, u) * 1.06;
+      applyBackdropDofAfterCamera(true, arrivalTableBlur);
+
       if (u >= 1 && !completedToTableRef.current) {
         completedToTableRef.current = true;
         onFlightToTableComplete();
@@ -1647,6 +2248,9 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       if (controlsRef.current) {
         controlsRef.current.target.copy(curLookTargetRef.current);
       }
+
+      // Keep background behind & around the table softly out of focus during Timer / Stopwatch choice too!
+      applyBackdropDofAfterCamera(camBlend < 0.998, 1.06);
       return;
     }
 
@@ -1664,10 +2268,11 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       if (tableOpenBookGroupRef.current) tableOpenBookGroupRef.current.visible = true;
       applyRealisticBookOpeningPose(openTimelineRef.current, stage);
 
-      // Middle-ground low-angle distance at 45° FOV: 6.20 desktop / 9.20 portrait phone
+      // Middle-ground low-angle distance at 45° FOV: 6.20 desktop / 9.20 portrait phone,
+      // calibrated so the open book stays centered while revealing the spacious distant parlor, maroon Persian rug, brown leather armchair & crackling hearth!
       const lowDistZ = THREE.MathUtils.lerp(6.20, 9.20, portraitT) * readingScale;
-      const lowHeightY = THREE.MathUtils.lerp(1.80, 2.42, portraitT) * readingScale;
-      const lowLookY = tableTopY + THREE.MathUtils.lerp(0.70, 0.54, portraitT);
+      const lowHeightY = THREE.MathUtils.lerp(2.24, 2.94, portraitT) * readingScale;
+      const lowLookY = tableTopY + THREE.MathUtils.lerp(0.68, 0.52, portraitT);
       const camBlend = smootherstep01(THREE.MathUtils.clamp(t / 0.90, 0, 1));
 
       camGoalPos.set(0, tableTopY + lowHeightY, TABLE_CENTER_Z - lowDistZ);
@@ -1681,6 +2286,9 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       if (controlsRef.current) {
         controlsRef.current.target.copy(curLookTargetRef.current);
       }
+
+      // Always keep the cozy curved parlor behind the table softly out of focus during active reading & stop confirmation!
+      applyBackdropDofAfterCamera(camBlend < 0.998, 1.22);
       return;
     }
 
@@ -1711,6 +2319,7 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
         curLookTargetRef.current.lerpVectors(stageStartLookRef.current, camGoalLook, closeBlend);
         lookMat.lookAt(camera.position, curLookTargetRef.current, VEC_LOCAL_X_TO_UP);
         camera.quaternion.setFromRotationMatrix(lookMat);
+        applyBackdropDofAfterCamera(true, 1.06);
         return;
       }
 
@@ -1779,6 +2388,10 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
         controlsRef.current.target.copy(curLookTargetRef.current);
       }
 
+      // Maintain smooth backdrop blur while departing the table, pulling focus back onto the shelf near arrival (u = 0.60 -> 0.86)!
+      const departTableBlur = (1 - smoothstepRange(0.60, 0.86, u)) * 1.06;
+      applyBackdropDofAfterCamera(true, departTableBlur);
+
       if (u >= 1 && !completedToShelfRef.current) {
         completedToShelfRef.current = true;
         audioManager.playThump();
@@ -1789,26 +2402,26 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
 
   const legHeight = TABLE_SURFACE_OFFSET_Y - 0.14;
   const legCenterY = floorY + legHeight / 2;
-  const tableW = 7.8;
-  const tableD = 4.5;
-  const studyWallZ = 24.4;
-  const wainscotH = 3.55;
+  const tableW = 5.65;
+  const tableD = 3.86;
+  // Intimate curved reading alcove brought closer (~z = 27.7 apex, curving around to z ~ 18.2 on left & right!)
+  const wainscotH = 4.05;
+  const fireplaceCenterX = -0.50;
+  const fireplaceFrontZ = 26.92;
 
   const studyRailPineRef = useRef<THREE.InstancedMesh>(null!);
 
   const studyRailGarland = useMemo(() => {
-    const railY = floorY + wainscotH + 0.06;
-    const zFront = studyWallZ - 0.24;
-    const xStart = -9.6;
-    const xEnd = 9.6;
-    const swags = 4;
+    const railY = floorY + wainscotH + 0.08;
+    const swags = 6;
     const pts: THREE.Vector3[] = [];
     const bulbs: Array<[number, number, number]> = [];
     const berries: Array<[number, number, number]> = [];
     const ornaments: Array<[number, number, number]> = [];
     const sprigMatrices: THREE.Matrix4[] = [];
     const dummy = new THREE.Object3D();
-    const steps = 64;
+    const steps = 68;
+    const maxGarlandAng = Math.PI * 0.44;
 
     let seed = 44123;
     const rand = () => {
@@ -1818,24 +2431,29 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
 
     for (let i = 0; i <= steps; i++) {
       const u = i / steps;
-      const x = THREE.MathUtils.lerp(xStart, xEnd, u);
+      const ang = THREE.MathUtils.lerp(maxGarlandAng, -maxGarlandAng, u);
       const localU = u >= 1 ? 0 : (u * swags) % 1;
       const arch = Math.pow(Math.sin(localU * Math.PI), 0.84);
-      const y = railY - arch * 0.48;
-      const z = zFront - arch * 0.08;
+      const wallPt = alcoveGeoms.sampleWallPoint(ang, 0.22 + arch * 0.06);
+      const x = wallPt.x;
+      const y = railY - arch * 0.44;
+      const z = wallPt.z;
       pts.push(new THREE.Vector3(x, y, z));
+
+      const skipChimney = x > fireplaceCenterX - 2.45 && x < fireplaceCenterX + 2.45 && z > 25.4;
+      if (skipChimney) continue;
 
       for (let t = 0; t < 4; t++) {
         const angle = i * 1.65 + (t * Math.PI) / 2 + rand() * 0.5;
         const rr = 0.06 + rand() * 0.06;
         dummy.position.set(
-          x + (rand() - 0.5) * 0.09,
+          x + (rand() - 0.5) * 0.08,
           y + Math.sin(angle) * rr,
-          z - Math.abs(Math.cos(angle)) * rr * 0.9
+          z - Math.abs(Math.cos(angle)) * rr * 0.8
         );
         dummy.rotation.set(
           Math.sin(angle) * 0.85,
-          (rand() - 0.5) * 1.1,
+          wallPt.rotY + (rand() - 0.5) * 0.9,
           Math.PI / 2 + (rand() - 0.5) * 0.9
         );
         const sc = 0.95 + rand() * 0.45;
@@ -1844,24 +2462,26 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
         sprigMatrices.push(dummy.matrix.clone());
       }
 
+      const inX = Math.sin(wallPt.rotY) * 0.16;
+      const inZ = Math.cos(wallPt.rotY) * 0.16;
       if (i % 4 === 1) {
-        bulbs.push([x, y + (i % 2 === 0 ? 0.07 : -0.06), z - 0.21]);
+        bulbs.push([x + inX, y + (i % 2 === 0 ? 0.07 : -0.06), z + inZ]);
       }
       if (i > 1 && i < steps - 1 && i % 8 === 0) {
-        berries.push([x - 0.055, y + 0.05, z - 0.22]);
-        berries.push([x + 0.055, y + 0.04, z - 0.22]);
-        berries.push([x, y + 0.115, z - 0.22]);
+        berries.push([x + inX - 0.05, y + 0.05, z + inZ]);
+        berries.push([x + inX + 0.05, y + 0.04, z + inZ]);
+        berries.push([x + inX, y + 0.11, z + inZ]);
       }
       if (i % 16 === 8) {
-        ornaments.push([x, y - 0.13, z - 0.19]);
+        ornaments.push([x + inX, y - 0.13, z + inZ]);
       }
     }
 
     const curve = new THREE.CatmullRomCurve3(pts);
-    const tubeGeom = new THREE.TubeGeometry(curve, 72, 0.095, 10, false);
+    const tubeGeom = new THREE.TubeGeometry(curve, 72, 0.09, 10, false);
     const sprigGeom = new THREE.ConeGeometry(0.125, 0.34, 7);
     return { tubeGeom, sprigGeom, sprigMatrices, bulbs, berries, ornaments };
-  }, [floorY]);
+  }, [floorY, wainscotH, fireplaceCenterX, alcoveGeoms]);
 
   useEffect(() => {
     if (studyRailPineRef.current) {
@@ -1881,10 +2501,10 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
 
   return (
     <>
-      {/* Constant-count study lights stay mounted at intensity=0 during idle so pressing Timer NEVER triggers WebGL shader recompilation! */}
+      {/* Constant-count study & parlor lights stay mounted at intensity=0 during idle so pressing Timer NEVER triggers WebGL shader recompilation! */}
       <pointLight
         ref={lampFillPointRef}
-        position={[1.56, tableTopY + 1.48, TABLE_CENTER_Z + 0.58]}
+        position={[-1.56, tableTopY + 1.48, TABLE_CENTER_Z + 0.58]}
         color="#ffc876"
         intensity={0}
         distance={10.5}
@@ -1892,56 +2512,447 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       />
       <pointLight
         ref={studyWallFillRef}
-        position={[0, tableTopY + 3.4, TABLE_CENTER_Z + 4.4]}
-        color="#ffe0b5"
+        position={[fireplaceCenterX, floorY + 2.15, fireplaceFrontZ - 1.45]}
+        color="#ff8c38"
         intensity={0}
-        distance={22}
-        decay={1.45}
+        distance={24}
+        decay={1.28}
+      />
+      <pointLight
+        ref={parlorKeyLightRef}
+        position={[1.1, floorY + 11.4, 19.6]}
+        color="#ffecd2"
+        intensity={0}
+        distance={32}
+        decay={1.24}
+      />
+
+      {/* Fullscreen clip-space Depth-of-Field quad (opaque renderOrder -50, depthWrite false) so sharp foreground book & table render seamlessly on top! */}
+      <mesh
+        ref={dofQuadMeshRef}
+        visible={false}
+        renderOrder={-50}
+        frustumCulled={false}
+        geometry={dofPipeline.quadGeom}
+        material={dofPipeline.compositeMat}
       />
 
       <group visible={stage !== 'idle'}>
         {/* =================================================================
-            GROUNDED STUDY ROOM WAINSCOTING WALL & INDIRECT ROOM LIGHT BEHIND THE TABLE
-            Eliminates empty black void behind the table during flight & reading timer!
+            COZY WRAP-AROUND CURVED FIREPLACE PARLOR BACKDROP
+            Curved Coffered Walnut Boiserie Alcove, Brass Wall Sconces, Limestone Hearth,
+            Turbulent GLSL Crackling Fire, Welded One-Piece Chestnut Brown Leather Armchair
+            on the Left & Deep Dark-Red Simple-Stitched Woven Wool Rug!
             ================================================================= */}
         <group ref={studyBackdropGroupRef}>
 
-        {/* Upper Warm Study Plaster Wall (rotated to face -Z toward the reading table camera!) */}
+        {/* Solid Wide-Plank Satin Oak Parlor Floor */}
         <mesh
-          position={[0, floorY + wainscotH + 6.4, studyWallZ]}
-          rotation={[0, Math.PI, 0]}
-          material={tableMats.studyUpperWallMat}
-        >
-          <planeGeometry args={[38, 12.8]} />
-        </mesh>
-
-        {/* Lower Tongue-and-Groove Hardwood Wainscoting Paneling */}
-        <mesh position={[0, floorY + wainscotH / 2, studyWallZ - 0.04]} material={tableMats.studyWainscotMat}>
-          <boxGeometry args={[38, wainscotH, 0.12]} />
-        </mesh>
-
-        {/* Molded Hardwood Chair-Rail & Baseboard Plinth */}
-        <mesh position={[0, floorY + wainscotH + 0.06, studyWallZ - 0.13]} material={tableMats.tableTrim}>
-          <boxGeometry args={[38, 0.16, 0.24]} />
-        </mesh>
-        <mesh position={[0, floorY + 0.16, studyWallZ - 0.12]} material={tableMats.tableTrim}>
-          <boxGeometry args={[38, 0.32, 0.20]} />
-        </mesh>
-
-        {/* Soft Floor-to-Baseboard Contact Shadow */}
-        <mesh
-          position={[0, floorY + 0.007, studyWallZ - 0.55]}
+          position={[0, floorY - 0.002, 22.0]}
           rotation={[-Math.PI / 2, 0, 0]}
-          material={tableMats.shadowMat}
+          material={tableMats.parlorFloorMat}
+          receiveShadow
         >
-          <planeGeometry args={[38, 1.8]} />
+          <planeGeometry args={[36, 24]} />
         </mesh>
+
+        {/* Curved Wrap-Around Coffered Walnut Boiserie Walls, Chair-Rail, Baseboard & Crown Cornice */}
+        <group position={[0, floorY, 0]}>
+          <mesh geometry={alcoveGeoms.upperWallGeom} material={tableMats.studyUpperWallMat} />
+          <mesh geometry={alcoveGeoms.wainscotGeom} material={tableMats.studyWainscotMat} />
+          <mesh geometry={alcoveGeoms.chairRailGeom} material={tableMats.tableTrim} />
+          <mesh geometry={alcoveGeoms.baseboardGeom} material={tableMats.tableTrim} />
+          <mesh geometry={alcoveGeoms.crownCorniceGeom} material={tableMats.mantelWoodMat} />
+        </group>
+
+        {/* Curved Alcove Fluted Hardwood Wall Pilasters Following the Wrap-Around Arc */}
+        {[-1.28, -0.88, -0.48, 0.36, 0.78, 1.22].map((ang, pIdx) => {
+          const pt = alcoveGeoms.sampleWallPoint(ang, 0.14);
+          return (
+            <group
+              key={`pilaster-${pIdx}`}
+              position={[pt.x, floorY + 5.8, pt.z]}
+              rotation={[0, pt.rotY + Math.PI, 0]}
+            >
+              <mesh material={tableMats.mantelWoodMat}>
+                <boxGeometry args={[0.38, 11.6, 0.26]} />
+              </mesh>
+              <mesh position={[0, -5.52, -0.04]} material={tableMats.tableTrim}>
+                <boxGeometry args={[0.48, 0.54, 0.32]} />
+              </mesh>
+            </group>
+          );
+        })}
+
+        {/* Overhead Exposed Timber Ceiling Beams */}
+        {[19.8, 22.6, 25.4].map((bz, bIdx) => (
+          <mesh
+            key={`ceiling-beam-${bIdx}`}
+            position={[0, floorY + 9.8, bz]}
+            material={tableMats.mantelWoodMat}
+          >
+            <boxGeometry args={[24, 0.44, 0.48]} />
+          </mesh>
+        ))}
+
+        {/* Warm Brass & Frosted-Amber Glass Wall Sconces Mounted Along the Curved Boiserie Wall */}
+        {[-0.41, 0.29].map((sAng, sIdx) => {
+          const sPt = alcoveGeoms.sampleWallPoint(sAng, 0.18);
+          return (
+            <group
+              key={`wall-sconce-${sIdx}`}
+              position={[sPt.x, floorY + 5.20, sPt.z]}
+              rotation={[0, sPt.rotY + Math.PI, 0]}
+            >
+              <mesh position={[0, 0.14, -0.04]} rotation={[0, Math.PI, 0]} material={tableMats.sconceWallPoolMat}>
+                <planeGeometry args={[2.6, 2.9]} />
+              </mesh>
+              <mesh rotation={[Math.PI / 2, 0, 0]} material={tableMats.brassMat}>
+                <cylinderGeometry args={[0.16, 0.18, 0.06, 18]} />
+              </mesh>
+              <mesh position={[0, -0.09, -0.17]} rotation={[0.52, 0, 0]} material={tableMats.brassMat}>
+                <cylinderGeometry args={[0.026, 0.030, 0.35, 12]} />
+              </mesh>
+              <mesh position={[0, 0.02, -0.30]} material={tableMats.brassMat}>
+                <cylinderGeometry args={[0.10, 0.065, 0.08, 16]} />
+              </mesh>
+              <mesh position={[0, 0.24, -0.30]} material={tableMats.sconceGlassMat}>
+                <cylinderGeometry args={[0.15, 0.10, 0.42, 18]} />
+              </mesh>
+            </group>
+          );
+        })}
+
+        {/* =================================================================
+            DEEP DARK-RED / OXBLOOD WOVEN WOOL RUG WITH SIMPLE STITCHINGS
+            Front stitched edge placed at z ~ 17.35 so the bound edge & simple stitchings
+            show clearly on the oak floor beneath the desk on both phone and desktop!
+            ================================================================= */}
+        <group position={[0.10, floorY, 21.90]}>
+          <mesh
+            position={[0, 0.006, 0]}
+            rotation={[-Math.PI / 2, 0, 0]}
+            material={tableMats.shadowMat}
+          >
+            <planeGeometry args={[8.0, 9.5]} />
+          </mesh>
+          <mesh
+            position={[0, 0.020, 0]}
+            geometry={armchairGeoms.rugSlabGeom}
+            material={tableMats.maroonRugMat}
+            receiveShadow
+          />
+        </group>
+
+        {/* Shimmering Warm Hearth Firelight Pool Across the Dark-Red Rug & Oak Planks */}
+        <mesh
+          ref={firePoolMeshRef}
+          position={[fireplaceCenterX, floorY + 0.038, fireplaceFrontZ - 2.35]}
+          rotation={[-Math.PI / 2, 0, 0]}
+          material={tableMats.fireFloorPoolMat}
+        >
+          <planeGeometry args={[7.8, 6.2]} />
+        </mesh>
+
+        {/* =================================================================
+            DRESSED LIMESTONE & CARVED WALNUT LIBRARY FIREPLACE WITH GLSL FIRE
+            ================================================================= */}
+        <group position={[fireplaceCenterX, floorY, fireplaceFrontZ]}>
+          {/* Raised Bullnose Dressed-Limestone Hearth Slab + Contact Shadow */}
+          <mesh
+            position={[0, 0.010, -0.55]}
+            rotation={[-Math.PI / 2, 0, 0]}
+            material={tableMats.shadowMat}
+          >
+            <planeGeometry args={[5.8, 2.4]} />
+          </mesh>
+          <mesh position={[0, 0.23, -0.42]} material={tableMats.hearthStoneMat} receiveShadow>
+            <boxGeometry args={[5.15, 0.46, 1.72]} />
+          </mesh>
+
+          {/* Coffered Hardwood Chimney Breast Overmantel Extending Up to Ceiling Beams */}
+          <mesh position={[0, 7.85, 0.16]} material={tableMats.mantelWoodMat}>
+            <boxGeometry args={[4.48, 6.8, 0.82]} />
+          </mesh>
+
+          {/* Gilded / Carved Walnut Overmantel Picture Frame & Pastoral Sunset Oil Painting */}
+          <mesh position={[0, 6.25, -0.26]} material={tableMats.brassMat}>
+            <boxGeometry args={[2.96, 1.98, 0.09]} />
+          </mesh>
+          <mesh position={[0, 6.25, -0.30]} material={tableMats.mantelWoodMat}>
+            <boxGeometry args={[2.76, 1.78, 0.05]} />
+          </mesh>
+          <mesh position={[0, 6.25, -0.335]} rotation={[0, Math.PI, 0]} material={tableMats.paintingMat}>
+            <planeGeometry args={[2.46, 1.48]} />
+          </mesh>
+
+          {/* Antique Tambour Mantel Clock & Brass Candlesticks on the Mantel Shelf */}
+          <group position={[0, 4.62, -0.34]}>
+            <mesh position={[0, 0.18, 0]} material={tableMats.mantelWoodMat}>
+              <boxGeometry args={[0.74, 0.36, 0.24]} />
+            </mesh>
+            <mesh position={[0, 0.36, 0]} rotation={[Math.PI / 2, 0, 0]} material={tableMats.mantelWoodMat}>
+              <cylinderGeometry args={[0.24, 0.24, 0.24, 18]} />
+            </mesh>
+            <mesh position={[0, 0.36, -0.125]} rotation={[Math.PI / 2, 0, 0]} material={tableMats.brassMat}>
+              <cylinderGeometry args={[0.16, 0.16, 0.02, 18]} />
+            </mesh>
+            {[-1.65, 1.65].map((cx, cIdx) => (
+              <group key={`candlestick-${cIdx}`} position={[cx, 0, 0.02]}>
+                <mesh position={[0, 0.18, 0]} material={tableMats.brassMat}>
+                  <cylinderGeometry args={[0.035, 0.095, 0.36, 14]} />
+                </mesh>
+                <mesh position={[0, 0.48, 0]} material={tableMats.rugFringeMat}>
+                  <cylinderGeometry args={[0.032, 0.034, 0.28, 12]} />
+                </mesh>
+              </group>
+            ))}
+          </group>
+
+          {/* Soot-Darkened Recessed Masonry Firebox & Cast-Iron Reflective Fireback */}
+          <mesh position={[0, 2.08, 0.42]} material={tableMats.fireboxBrickMat}>
+            <boxGeometry args={[2.76, 3.28, 0.18]} />
+          </mesh>
+          <mesh position={[0, 1.92, 0.31]} material={tableMats.castIronMat}>
+            <boxGeometry args={[2.12, 2.55, 0.05]} />
+          </mesh>
+          {[-1, 1].map((side) => (
+            <mesh
+              key={`fb-cheek-${side}`}
+              position={[side * 1.34, 2.08, -0.02]}
+              rotation={[0, side * 0.20, 0]}
+              material={tableMats.fireboxBrickMat}
+            >
+              <boxGeometry args={[0.24, 3.28, 0.98]} />
+            </mesh>
+          ))}
+
+          {/* Normal-Mapped Dressed Ashlar Limestone Jambs, Keystone & Lintel */}
+          {[-1, 1].map((side) => (
+            <mesh
+              key={`stone-jamb-${side}`}
+              position={[side * 1.68, 2.10, -0.10]}
+              material={tableMats.hearthStoneMat}
+            >
+              <boxGeometry args={[0.74, 3.32, 0.84]} />
+            </mesh>
+          ))}
+          <mesh position={[0, 3.92, -0.10]} material={tableMats.hearthStoneMat}>
+            <boxGeometry args={[4.10, 0.64, 0.86]} />
+          </mesh>
+          {/* Sculpted Trapezoidal Center Keystone */}
+          <mesh position={[0, 3.94, -0.16]} material={tableMats.hearthStoneMat}>
+            <boxGeometry args={[0.52, 0.74, 0.92]} />
+          </mesh>
+
+          {/* Hand-Carved Walnut Surround Columns, Fluted Corbels & Stepped Bullnose Mantel Shelf */}
+          {[-1, 1].map((side) => (
+            <React.Fragment key={`mantel-col-${side}`}>
+              <mesh position={[side * 2.18, 2.34, -0.18]} material={tableMats.mantelWoodMat}>
+                <boxGeometry args={[0.46, 3.82, 0.94]} />
+              </mesh>
+              <mesh position={[side * 2.06, 4.18, -0.38]} material={tableMats.tableTrim}>
+                <boxGeometry args={[0.38, 0.42, 0.48]} />
+              </mesh>
+            </React.Fragment>
+          ))}
+          <mesh position={[0, 4.50, -0.28]} material={tableMats.mantelWoodMat}>
+            <boxGeometry args={[5.24, 0.28, 1.16]} />
+          </mesh>
+          <mesh position={[0, 4.30, -0.24]} material={tableMats.tableTrim}>
+            <boxGeometry args={[4.86, 0.16, 1.00]} />
+          </mesh>
+
+          {/* Wrought-Iron Hearth Grate, Brass-Finial Andirons & Split Bark Logs with Glowing Ember Cracks */}
+          {[-0.92, 0.92].map((ax, aIdx) => (
+            <group key={`andiron-${aIdx}`} position={[ax, 0.46, -0.22]}>
+              <mesh position={[0, 0.34, 0.18]} material={tableMats.castIronMat}>
+                <boxGeometry args={[0.10, 0.10, 0.82]} />
+              </mesh>
+              <mesh position={[0, 0.58, -0.18]} material={tableMats.castIronMat}>
+                <cylinderGeometry args={[0.052, 0.072, 0.92, 14]} />
+              </mesh>
+              <mesh position={[0, 1.10, -0.18]} material={tableMats.brassMat}>
+                <sphereGeometry args={[0.105, 14, 14]} />
+              </mesh>
+            </group>
+          ))}
+          <mesh position={[0, 1.08, -0.02]} material={tableMats.castIronMat}>
+            <boxGeometry args={[2.22, 0.08, 0.66]} />
+          </mesh>
+
+          {/* Fractured Glowing Charcoal & Molten Ember Bed */}
+          <mesh
+            ref={emberBedMeshRef}
+            position={[0, 1.18, -0.04]}
+            rotation={[-Math.PI / 3.4, 0, 0]}
+            material={tableMats.emberBedMat}
+          >
+            <planeGeometry args={[2.35, 1.12]} />
+          </mesh>
+
+          {[
+            { pos: [-0.40, 1.34, 0.04] as [number, number, number], rot: [0.08, 0.24, 1.48] as [number, number, number], len: 1.56, r: 0.17 },
+            { pos: [0.42, 1.36, -0.05] as [number, number, number], rot: [-0.10, -0.28, 1.62] as [number, number, number], len: 1.52, r: 0.165 },
+            { pos: [0.02, 1.64, -0.02] as [number, number, number], rot: [0.16, 0.12, 1.54] as [number, number, number], len: 1.66, r: 0.175 },
+            { pos: [-0.24, 1.88, 0.02] as [number, number, number], rot: [-0.18, 0.38, 1.36] as [number, number, number], len: 1.28, r: 0.145 }
+          ].map((lg, lIdx) => (
+            <group key={`fire-log-${lIdx}`} position={lg.pos} rotation={lg.rot}>
+              <mesh material={tableMats.charredLogMat}>
+                <cylinderGeometry args={[lg.r, lg.r * 1.06, lg.len, 16]} />
+              </mesh>
+              <mesh position={[0, lg.len * 0.502, 0]} material={tableMats.splitLogEndMat}>
+                <cylinderGeometry args={[lg.r * 0.88, lg.r * 0.88, 0.01, 14]} />
+              </mesh>
+            </group>
+          ))}
+
+          {/* 4 Staggered Real-Time GLSL Turbulent FBM Crackling Flame Sheets */}
+          {[
+            { x: -0.44, y: 2.28, z: -0.05, w: 1.32, h: 1.78, ry: 0.14, matIdx: 0 },
+            { x: 0.08, y: 2.42, z: -0.02, w: 1.58, h: 2.02, ry: -0.08, matIdx: 1 },
+            { x: 0.46, y: 2.26, z: -0.04, w: 1.26, h: 1.72, ry: -0.18, matIdx: 2 },
+            { x: -0.12, y: 2.34, z: 0.07, w: 1.44, h: 1.88, ry: 0.28, matIdx: 3 }
+          ].map((fl, fIdx) => (
+            <mesh
+              key={`turbulent-flame-${fIdx}`}
+              position={[fl.x, fl.y, fl.z]}
+              rotation={[0, fl.ry, 0]}
+              material={tableMats.fireShaderMats[fl.matIdx]}
+            >
+              <planeGeometry args={[fl.w, fl.h]} />
+            </mesh>
+          ))}
+
+          {/* Rising Crackling Golden Micro-Sparks */}
+          {Array.from({ length: 14 }).map((_, sIdx) => (
+            <mesh
+              key={`fire-spark-${sIdx}`}
+              ref={(el) => {
+                sparkMeshRefs.current[sIdx] = el;
+              }}
+              position={[0, 1.6, -0.05]}
+              material={tableMats.sparkMat}
+            >
+              <planeGeometry args={[1, 1]} />
+            </mesh>
+          ))}
+        </group>
+
+        {/* Wrought-Iron & Walnut Stacked Split Firewood Rack Beside the Right Hearth Jamb */}
+        <group position={[fireplaceCenterX - 2.98, floorY, fireplaceFrontZ - 0.55]} rotation={[0, -0.24, 0]}>
+          <mesh position={[0, 0.86, 0]} material={tableMats.castIronMat}>
+            <boxGeometry args={[1.04, 1.68, 0.74]} />
+          </mesh>
+          {[
+            [-0.25, 0.34], [0.02, 0.33], [0.27, 0.35],
+            [-0.15, 0.62], [0.15, 0.61],
+            [-0.23, 0.90], [0.06, 0.91], [0.27, 0.89],
+            [-0.10, 1.18], [0.18, 1.19]
+          ].map(([lx, ly], idx) => (
+            <group key={`stacked-log-${idx}`} position={[lx, ly, -0.04]} rotation={[Math.PI / 2, 0, 0]}>
+              <mesh material={tableMats.tableTrim}>
+                <cylinderGeometry args={[0.12, 0.12, 0.70, 12]} />
+              </mesh>
+              <mesh position={[0, -0.352, 0]} material={tableMats.splitLogEndMat}>
+                <cylinderGeometry args={[0.102, 0.102, 0.012, 12]} />
+              </mesh>
+            </group>
+          ))}
+        </group>
+
+        {/* =================================================================
+            STRUCTURALLY WELDED ONE-PIECE CHESTNUT-BROWN LEATHER WINGBACK ARMCHAIR
+            Every cushion, arm, wing & backrest is welded in unified Chair Space!
+            ================================================================= */}
+        <group position={[2.22, floorY, 24.35]} rotation={[0, 0.54, 0]}>
+          {/* Soft Ambient-Occlusion Floor Contact Shadow under Armchair */}
+          <mesh
+            position={[0, 0.025, 0]}
+            rotation={[-Math.PI / 2, 0, 0]}
+            material={tableMats.shadowMat}
+          >
+            <planeGeometry args={[2.75, 2.75]} />
+          </mesh>
+
+          {/* 4 Lathe-Turned Mahogany Legs Embedded Solidly into the Seat Base Frame */}
+          {[
+            [-0.70, -0.64],
+            [0.70, -0.64],
+            [-0.68, 0.62],
+            [0.68, 0.62]
+          ].map(([cx, cz], lIdx) => (
+            <group key={`chair-leg-${lIdx}`} position={[cx, 0, cz]}>
+              <mesh geometry={armchairGeoms.legGeom} material={tableMats.mantelWoodMat} />
+              <mesh position={[0, 0.045, 0]} material={tableMats.brassMat}>
+                <cylinderGeometry args={[0.064, 0.052, 0.085, 14]} />
+              </mesh>
+            </group>
+          ))}
+
+          {/* Solid Upholstered Leather Seat Base Frame & Tucked Crowned Seat Cushion */}
+          <mesh
+            position={[0, 0.86, 0.0]}
+            geometry={armchairGeoms.seatDeckGeom}
+            material={tableMats.armchairLeatherMat}
+          />
+          <mesh
+            position={[0, 1.28, -0.10]}
+            geometry={armchairGeoms.seatCushionGeom}
+            material={tableMats.armchairLeatherMat}
+          />
+
+          {/* Monolithic Full-Height Reclined Chesterfield Tufted Backrest (Welded y = 0.58..3.86!) */}
+          <mesh
+            geometry={armchairGeoms.backrestGeom}
+            material={tableMats.armchairTuftedLeatherMat}
+          />
+
+          {/* Welded Left & Right Wingback Side Cheeks (Built directly in Chair Space — zero floating gaps!) */}
+          <mesh geometry={armchairGeoms.leftWingGeom} material={tableMats.armchairLeatherMat} />
+          <mesh geometry={armchairGeoms.rightWingGeom} material={tableMats.armchairLeatherMat} />
+
+          {/* Welded Left & Right Rolled Chesterfield Scroll Armrests (Welded into seat base & backrest!) */}
+          <mesh geometry={armchairGeoms.leftArmGeom} material={tableMats.armchairLeatherMat} />
+          <mesh geometry={armchairGeoms.rightArmGeom} material={tableMats.armchairLeatherMat} />
+
+          {/* Plump Dark Oxblood Lumbar Cushion Tucked Snugly Against the Tufted Backrest */}
+          <mesh
+            position={[0, 1.72, 0.25]}
+            rotation={[-0.22, 0, 0]}
+            geometry={armchairGeoms.pillowGeom}
+            material={tableMats.armchairPillowMat}
+          />
+        </group>
+
+        {/* Turned Walnut Parlor Pedestal Side Table Beside the Leather Armchair */}
+        <group position={[3.95, floorY, 24.55]}>
+          <mesh position={[0, 0.024, 0]} rotation={[-Math.PI / 2, 0, 0]} material={tableMats.shadowMat}>
+            <planeGeometry args={[1.65, 1.65]} />
+          </mesh>
+          <mesh position={[0, 0.08, 0]} material={tableMats.mantelWoodMat}>
+            <cylinderGeometry args={[0.44, 0.50, 0.14, 20]} />
+          </mesh>
+          <mesh position={[0, 0.90, 0]} material={tableMats.mantelWoodMat}>
+            <cylinderGeometry args={[0.085, 0.12, 1.56, 16]} />
+          </mesh>
+          <mesh position={[0, 1.70, 0]} material={tableMats.mantelWoodMat}>
+            <cylinderGeometry args={[0.72, 0.68, 0.09, 24]} />
+          </mesh>
+          <mesh position={[-0.14, 1.79, -0.05]} rotation={[0, 0.3, 0]} material={tableMats.armchairPillowMat}>
+            <boxGeometry args={[0.40, 0.085, 0.29]} />
+          </mesh>
+          <mesh position={[0.20, 1.82, 0.10]} material={tableMats.rugFringeMat}>
+            <cylinderGeometry args={[0.078, 0.066, 0.15, 14]} />
+          </mesh>
+        </group>
 
         {/* Optional Cozy Study-Room Christmas Chair-Rail Garland & Warm Fairy Lights Behind the Table */}
         {isFestive && (
           <group>
             <mesh geometry={studyRailGarland.tubeGeom} material={tableMats.festivePineMat} />
             <instancedMesh
+              key={`rail-pine-${studyRailGarland.sprigMatrices.length}`}
               ref={studyRailPineRef}
               args={[
                 studyRailGarland.sprigGeom,
@@ -1974,9 +2985,14 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
         )}
       </group>
 
-      {/* Subtle Holiday Holly & Pine Accent Sprig Beside the Brass Desk Lamp (never near pages!) */}
+      {/* =================================================================
+          RAZOR-SHARP FOREGROUND READING TABLE, LAMP & DEFORMABLE OPEN BOOK
+          ================================================================= */}
+      <group ref={foregroundTableGroupRef}>
+
+      {/* Subtle Holiday Holly & Pine Accent Sprig Beside the Brass Desk Lamp on the Right */}
       {isFestive && (
-        <group position={[2.82, tableTopY + 0.095, TABLE_CENTER_Z + 0.42]} rotation={[0, -0.5, 0]}>
+        <group position={[-2.42, tableTopY + 0.095, TABLE_CENTER_Z + 0.36]} rotation={[0, 0.5, 0]}>
           <mesh position={[-0.12, 0.03, 0.02]} rotation={[1.38, 0.2, -0.8]} material={tableMats.festivePineMat}>
             <coneGeometry args={[0.11, 0.36, 7]} />
           </mesh>
@@ -2047,14 +3063,14 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
           <boxGeometry args={[tableW - 0.88, 0.34, tableD - 0.84]} />
         </mesh>
 
-        {[-1.55, 1.55].map((drawerX, dIdx) => (
+        {[-1.12, 1.12].map((drawerX, dIdx) => (
           <group
             key={`drawer-${dIdx}`}
             position={[drawerX, -0.29, -(tableD / 2 - 0.41)]}
           >
             {/* Beveled Shaker Drawer Face */}
             <mesh material={tableMats.tableWood}>
-              <boxGeometry args={[2.55, 0.24, 0.04]} />
+              <boxGeometry args={[1.95, 0.24, 0.04]} />
             </mesh>
             {/* Brass Escutcheon Backplate & Turned Brass Pull Knob */}
             <mesh position={[0, 0, -0.025]} rotation={[Math.PI / 2, 0, 0]} material={tableMats.brassMat}>
@@ -2071,15 +3087,15 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
 
         {/* Stitched Pebble-Grain Saddle-Leather Desk Blotter Pad with Beveled Brass Side Rails */}
         <mesh position={[0, 0.086, 0.0]} material={tableMats.blotterMat} receiveShadow>
-          <boxGeometry args={[4.45, 0.022, 2.96]} />
+          <boxGeometry args={[3.76, 0.022, 2.66]} />
         </mesh>
         {[-1, 1].map((xSide) => (
           <mesh
             key={`blotter-rail-${xSide}`}
-            position={[xSide * 2.23, 0.088, 0.0]}
+            position={[xSide * 1.885, 0.088, 0.0]}
             material={tableMats.brassMat}
           >
-            <boxGeometry args={[0.032, 0.026, 2.98]} />
+            <boxGeometry args={[0.032, 0.026, 2.68]} />
           </mesh>
         ))}
       </group>
@@ -2115,9 +3131,10 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       ))}
 
       {/* =================================================================
-          ARTICULATED BRASS & WOVEN-PARCHMENT STUDY LAMP (ON in Dark Mode, OFF in Light Mode!)
+          ARTICULATED BRASS & WOVEN-PARCHMENT STUDY LAMP ON RIGHT SIDE OF DESK
+          (Mirrored cleanly to -X so the left armchair view is 100% unobstructed!)
           ================================================================= */}
-      <group position={[2.28, tableTopY + 0.076, TABLE_CENTER_Z + 1.06]} rotation={[0, -0.48, 0]}>
+      <group position={[-2.08, tableTopY + 0.076, TABLE_CENTER_Z + 0.92]} rotation={[0, 0.48, 0]}>
         {/* Felt Base Cushion */}
         <mesh position={[0, 0.006, 0]} material={tableMats.darkFeltMat}>
           <cylinderGeometry args={[0.485, 0.485, 0.012, 32]} />
@@ -2127,11 +3144,11 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
         <mesh geometry={lampGeoms.baseGeom} material={tableMats.brassMat} receiveShadow />
 
         {/* Physical Miniature Brass Toggle Switch on Base */}
-        <group position={[-0.26, 0.06, -0.16]}>
+        <group position={[0.26, 0.06, -0.16]}>
           <mesh material={tableMats.brassMat}>
             <cylinderGeometry args={[0.032, 0.038, 0.025, 12]} />
           </mesh>
-          <mesh position={[0, 0.03, 0]} rotation={[0.28, 0, -0.2]} material={tableMats.brassMat}>
+          <mesh position={[0, 0.03, 0]} rotation={[0.28, 0, 0.2]} material={tableMats.brassMat}>
             <cylinderGeometry args={[0.010, 0.013, 0.055, 10]} />
           </mesh>
         </group>
@@ -2153,15 +3170,15 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
 
         {/* Angled Upper Brass Boom Arm */}
         <mesh
-          position={[-0.27, 1.72, -0.16]}
-          rotation={[0.32, 0, 1.02]}
+          position={[0.27, 1.72, -0.16]}
+          rotation={[0.32, 0, -1.02]}
           material={tableMats.brassMat}
         >
           <cylinderGeometry args={[0.028, 0.032, 0.68, 14]} />
         </mesh>
 
         {/* Swivel Brass Ball-Joint & Curved Empire Parchment Shade */}
-        <group position={[-0.58, 1.66, -0.34]} rotation={[0.22, 0, 0.34]}>
+        <group position={[0.58, 1.66, -0.34]} rotation={[0.22, 0, -0.34]}>
           {/* Top Swivel Sphere & Ventilated Brass Gallery Cap */}
           <mesh position={[0, 0.30, 0]} material={tableMats.brassMat}>
             <sphereGeometry args={[0.048, 14, 14]} />
@@ -2200,11 +3217,11 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
 
       {/* Warm Desk Lamp Light Pool on Tabletop (Automatically dims OFF in Light Mode!) */}
       <mesh
-        position={[0.42, tableTopY + 0.10, TABLE_CENTER_Z + 0.10]}
+        position={[-0.42, tableTopY + 0.10, TABLE_CENTER_Z + 0.10]}
         rotation={[-Math.PI / 2, 0, 0]}
         material={tableMats.lampPoolMat}
       >
-        <planeGeometry args={[5.8, 4.0]} />
+        <planeGeometry args={[5.2, 3.6]} />
       </mesh>
 
       {/* CLOSED FLYING BOOK (Shelf <-> Table Transit) — tagged isSelectedBook so Spotlight blur pass excludes it! */}
@@ -2453,10 +3470,12 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
         </group>
       )}
       </group>
+      </group>
     </>
   );
 });
 
+const DOF_DRAW_SIZE_SCRATCH = new THREE.Vector2();
 const SCRATCH_BASIS_MAT = new THREE.Matrix4();
 const VEC_LOCAL_X_TO_UP = new THREE.Vector3(0, 1, 0);
 const VEC_LOCAL_Y_TO_NORTH = new THREE.Vector3(0, 0, 1);

@@ -6,6 +6,10 @@ export class SoundSystem {
   private sfxMasterGain: GainNode | null = null;
   private darkGain: GainNode | null = null;
   private lightGain: GainNode | null = null;
+  private fireplaceGain: GainNode | null = null;
+  private fireplaceActive = false;
+  private fireplaceStarted = false;
+  private fireplacePopBuffer: AudioBuffer | null = null;
 
   private softRustleBuffer: AudioBuffer | null = null;
   private whooshBuffer: AudioBuffer | null = null;
@@ -66,6 +70,10 @@ export class SoundSystem {
       this.lightGain.gain.value = this.currentTheme === 'light' ? 1.0 : 0.0;
       this.lightGain.connect(this.bgMasterGain);
 
+      this.fireplaceGain = this.ctx.createGain();
+      this.fireplaceGain.gain.value = this.fireplaceActive ? 1.0 : 0.0;
+      this.fireplaceGain.connect(this.bgMasterGain);
+
       this.preallocateSfxBuffers();
       this.startDarkAmbience();
       this.startLightAmbience();
@@ -123,6 +131,14 @@ export class SoundSystem {
       const u = i / pageLen;
       const env = Math.pow(Math.sin(u * Math.PI), 0.7) * (1 - u * 0.45);
       pData[i] = (Math.random() * 2 - 1) * env;
+    }
+
+    // 5. Short dry wood-ember snap transient buffer for cozy fireplace crackle (0.045s)
+    const popLen = Math.floor(sr * 0.045);
+    this.fireplacePopBuffer = this.ctx.createBuffer(1, popLen, sr);
+    const popData = this.fireplacePopBuffer.getChannelData(0);
+    for (let i = 0; i < popLen; i++) {
+      popData[i] = (Math.random() * 2 - 1) * Math.exp(-i / (sr * 0.0055));
     }
   }
 
@@ -808,6 +824,110 @@ export class SoundSystem {
       osc.start(t);
       osc.stop(t + dur + 0.04);
     });
+  }
+
+  private ensureFireplaceAmbienceStarted() {
+    if (this.fireplaceStarted || !this.ctx || !this.fireplaceGain) return;
+    this.fireplaceStarted = true;
+
+    // Warm low-frequency chimney hearth draft rumble
+    const bufferSize = this.ctx.sampleRate * 2;
+    const hearthBuf = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+    const out = hearthBuf.getChannelData(0);
+    let brown = 0;
+    for (let i = 0; i < bufferSize; i++) {
+      const white = Math.random() * 2 - 1;
+      brown = (brown + 0.025 * white) / 1.025;
+      out[i] = brown * 0.24;
+    }
+
+    const rumbleSrc = this.ctx.createBufferSource();
+    rumbleSrc.buffer = hearthBuf;
+    rumbleSrc.loop = true;
+
+    const rumbleFilter = this.ctx.createBiquadFilter();
+    rumbleFilter.type = 'lowpass';
+    rumbleFilter.frequency.value = 145;
+
+    const rumbleGain = this.ctx.createGain();
+    rumbleGain.gain.value = 0.12;
+
+    rumbleSrc.connect(rumbleFilter);
+    rumbleFilter.connect(rumbleGain);
+    rumbleGain.connect(this.fireplaceGain);
+    rumbleSrc.start();
+
+    // Organic stochastic dry-wood crackles & ember snaps
+    const crackleTimer = window.setInterval(() => {
+      if (
+        !this.fireplaceActive ||
+        !this.ctx ||
+        this.ctx.state !== 'running' ||
+        !this.bgEnabled ||
+        this.bgVolume <= 0.005 ||
+        (typeof document !== 'undefined' && document.hidden)
+      ) {
+        return;
+      }
+      if (Math.random() < 0.64) {
+        const clusterCount = Math.random() < 0.28 ? 2 + Math.floor(Math.random() * 2) : 1;
+        for (let c = 0; c < clusterCount; c++) {
+          this.playFireplaceCrackleSnap(c * (0.028 + Math.random() * 0.055));
+        }
+      }
+    }, 240);
+    this.activeIntervals.push(crackleTimer);
+  }
+
+  private playFireplaceCrackleSnap(delaySec = 0) {
+    if (!this.ctx || !this.fireplaceGain || !this.fireplacePopBuffer) return;
+    const t = this.ctx.currentTime + delaySec;
+    const isDeepWoodPop = Math.random() < 0.34;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.fireplacePopBuffer;
+    src.playbackRate.value = isDeepWoodPop
+      ? 0.65 + Math.random() * 0.35
+      : 1.05 + Math.random() * 0.85;
+
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(
+      isDeepWoodPop ? 480 + Math.random() * 380 : 1450 + Math.random() * 1650,
+      t
+    );
+    bp.Q.value = isDeepWoodPop ? 1.8 : 2.6;
+
+    const amp = (isDeepWoodPop ? 0.14 : 0.095) * (0.55 + Math.random() * 0.65);
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.linearRampToValueAtTime(amp, t + 0.0025);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + (isDeepWoodPop ? 0.042 : 0.024));
+
+    src.connect(bp);
+    bp.connect(gain);
+    gain.connect(this.fireplaceGain);
+
+    src.onended = () => {
+      src.disconnect();
+      bp.disconnect();
+      gain.disconnect();
+    };
+    src.start(t);
+  }
+
+  public setFireplaceActive(active: boolean) {
+    if (this.fireplaceActive === active && (!active || this.fireplaceStarted)) return;
+    this.fireplaceActive = active;
+    if (active) {
+      this.resume();
+      this.ensureFireplaceAmbienceStarted();
+    }
+    if (!this.ctx || !this.fireplaceGain) return;
+    const now = this.ctx.currentTime;
+    this.fireplaceGain.gain.cancelScheduledValues(now);
+    this.fireplaceGain.gain.setValueAtTime(this.fireplaceGain.gain.value, now);
+    this.fireplaceGain.gain.linearRampToValueAtTime(active ? 1.0 : 0.0, now + (active ? 0.75 : 0.45));
   }
 }
 

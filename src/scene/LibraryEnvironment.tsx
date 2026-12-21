@@ -1380,6 +1380,7 @@ export const ArchitecturalBookcase = React.memo(function ArchitecturalBookcase({
     <group>
       {/* Single Grounded Wide-Plank Hardwood Floor spanning Bookcase, Reading Table, and Far Study Wall */}
       <mesh
+        userData={{ isLibraryFloor: true }}
         position={[0, floorY, 11.4]}
         rotation={[-Math.PI / 2, 0, 0]}
         material={floorMaterial}

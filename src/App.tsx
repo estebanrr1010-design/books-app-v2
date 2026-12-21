@@ -106,7 +106,7 @@ function formatChronometerDigits(totalSec: number): string {
   return `${mm}:${ss}`;
 }
 
-const APP_BUILD_VERSION = 'v2.9.0';
+const APP_BUILD_VERSION = 'v2.10.0';
 
 function detectIsIOSDevice(): boolean {
   if (typeof window === 'undefined') return false;
@@ -434,6 +434,7 @@ function MainShelfApp() {
   const [isChronoRunning, setIsChronoRunning] = useState<boolean>(false);
   const [timerAlarmTriggered, setTimerAlarmTriggered] = useState<boolean>(false);
   const [isTableMinimized, setIsTableMinimized] = useState<boolean>(false);
+  const [isSceneChronoMinimized, setIsSceneChronoMinimized] = useState<boolean>(false);
   const tableSessionCounterRef = useRef(1);
   const lastChronoWallMsRef = useRef<number>(0);
   const elapsedSecondsRef = useRef<number>(0);
@@ -606,6 +607,7 @@ function MainShelfApp() {
         setIsChronoRunning(false);
         setTimerAlarmTriggered(true);
         setIsTableMinimized(false);
+        setIsSceneChronoMinimized(false);
         setActiveTab('shelf');
         setTableStage('confirm-stop');
       } else {
@@ -732,6 +734,7 @@ function MainShelfApp() {
         setIsChronoRunning(false);
         setTimerAlarmTriggered(true);
         setIsTableMinimized(false);
+        setIsSceneChronoMinimized(false);
         setActiveTab('shelf');
         setTableStage('confirm-stop');
 
@@ -1848,6 +1851,7 @@ function MainShelfApp() {
       setElapsedSeconds(0);
       setTimerAlarmTriggered(false);
       setIsTableMinimized(false);
+      setIsSceneChronoMinimized(false);
       setIsChronoRunning(false);
       setIsPickingTimerDuration(false);
 
@@ -1881,6 +1885,7 @@ function MainShelfApp() {
       setElapsedSeconds(0);
       setTimerAlarmTriggered(false);
       setIsTableMinimized(false);
+      setIsSceneChronoMinimized(false);
       if (mode === 'timer') {
         setIsPickingTimerDuration(true);
         setIsChronoRunning(false);
@@ -4686,7 +4691,99 @@ function MainShelfApp() {
               </button>
             )}
 
-            {/* TOP FLOATING CIRCULAR TIMER / CHRONOMETER (Pure uncluttered time dial above the book on mobile!) */}
+            {/* TINY TOP-OF-SCENE PASSING TIME BUBBLE (When timer/stopwatch is minimized inside the cozy fireplace scene!) */}
+            {isSceneChronoMinimized &&
+              tableStage === 'reading-active' &&
+              !(chronoMode === 'timer' && isPickingTimerDuration) && (
+                <button
+                  onClick={() => {
+                    audioManager.playButtonHum();
+                    setIsSceneChronoMinimized(false);
+                  }}
+                  title="Expand timer"
+                  aria-label="Expand timer"
+                  style={{
+                    position: 'absolute',
+                    top: 'calc(env(safe-area-inset-top, 0px) + 14px)',
+                    left: '50%',
+                    transform: 'translateX(-50%)',
+                    height: 30,
+                    padding: '0 12px',
+                    borderRadius: 999,
+                    background: isLight
+                      ? 'rgba(26, 21, 18, 0.76)'
+                      : 'rgba(18, 14, 12, 0.72)',
+                    backdropFilter: 'blur(22px) saturate(185%)',
+                    WebkitBackdropFilter: 'blur(22px) saturate(185%)',
+                    border: '1px solid rgba(255, 238, 212, 0.28)',
+                    boxShadow:
+                      '0 10px 26px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 248, 240, 0.16)',
+                    color: '#faf5ec',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 7,
+                    cursor: 'pointer',
+                    zIndex: 99,
+                    userSelect: 'none'
+                  }}
+                >
+                  {chronoMode === 'timer' ? (
+                    <svg width="13" height="13" viewBox="0 0 16 16" style={{ flexShrink: 0 }}>
+                      <circle
+                        cx="8"
+                        cy="8"
+                        r="5.8"
+                        fill="none"
+                        stroke="rgba(255, 248, 240, 0.22)"
+                        strokeWidth="1.8"
+                      />
+                      <circle
+                        cx="8"
+                        cy="8"
+                        r="5.8"
+                        fill="none"
+                        stroke="#f6cf92"
+                        strokeWidth="1.8"
+                        strokeLinecap="round"
+                        strokeDasharray={2 * Math.PI * 5.8}
+                        strokeDashoffset={2 * Math.PI * 5.8 * (1 - timerRemainFraction)}
+                        transform="rotate(-90 8 8)"
+                      />
+                    </svg>
+                  ) : (
+                    <span
+                      style={{
+                        width: 6,
+                        height: 6,
+                        borderRadius: '50%',
+                        background: isChronoRunning ? '#f6bd72' : 'rgba(255, 248, 240, 0.38)',
+                        boxShadow: isChronoRunning ? '0 0 8px rgba(246, 189, 114, 0.75)' : 'none',
+                        flexShrink: 0
+                      }}
+                    />
+                  )}
+                  <span
+                    style={{
+                      fontSize: 12.5,
+                      fontWeight: 600,
+                      letterSpacing: '0.02em',
+                      lineHeight: 1,
+                      fontVariantNumeric: 'tabular-nums',
+                      color: '#faf5ec'
+                    }}
+                  >
+                    {formatChronometerDigits(displayChronoSeconds)}
+                  </span>
+                </button>
+              )}
+
+            {/* TOP FLOATING CIRCULAR TIMER / CHRONOMETER (Hidden cleanly when minimized to the tiny top bubble!) */}
+            {!(
+              isSceneChronoMinimized &&
+              tableStage === 'reading-active' &&
+              !(chronoMode === 'timer' && isPickingTimerDuration)
+            ) && (
             <div
               style={{
                 position: 'absolute',
@@ -4752,20 +4849,72 @@ function MainShelfApp() {
               </svg>
 
               {isMobile ? (
-                /* PHONE VIEW: Pure, unclipped time readout inside the circle above the book */
+                /* PHONE VIEW: In-scene minimize button directly above the clean time readout inside the circle */
                 <div
                   style={{
-                    fontSize: hasChronoHours ? 28 : 36,
-                    fontWeight: 500,
-                    letterSpacing: '0.01em',
-                    lineHeight: 1,
-                    color: '#faf5ec',
-                    fontVariantNumeric: 'tabular-nums',
-                    textAlign: 'center',
-                    padding: '0 10px'
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                    marginTop:
+                      tableStage === 'reading-active' &&
+                      !(chronoMode === 'timer' && isPickingTimerDuration)
+                        ? -8
+                        : 0
                   }}
                 >
-                  {formatChronometerDigits(activeDisplaySeconds)}
+                  {tableStage === 'reading-active' &&
+                    !(chronoMode === 'timer' && isPickingTimerDuration) && (
+                      <button
+                        onClick={() => {
+                          audioManager.playButtonHum();
+                          setIsSceneChronoMinimized(true);
+                        }}
+                        title="Minimize timer in scene"
+                        aria-label="Minimize timer in scene"
+                        style={{
+                          height: 22,
+                          padding: '0 9px',
+                          borderRadius: 999,
+                          border: '1px solid rgba(255, 248, 240, 0.22)',
+                          background: 'rgba(255, 248, 240, 0.09)',
+                          color: '#e8dfd3',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        <svg
+                          width="13"
+                          height="13"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.3"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          <polyline points="17 14 12 9 7 14" />
+                        </svg>
+                      </button>
+                    )}
+
+                  <div
+                    style={{
+                      fontSize: hasChronoHours ? 28 : 35,
+                      fontWeight: 500,
+                      letterSpacing: '0.01em',
+                      lineHeight: 1,
+                      color: '#faf5ec',
+                      fontVariantNumeric: 'tabular-nums',
+                      textAlign: 'center',
+                      padding: '0 10px'
+                    }}
+                  >
+                    {formatChronometerDigits(activeDisplaySeconds)}
+                  </div>
                 </div>
               ) : tableStage === 'reading-active' ? (
                 chronoMode === 'timer' && isPickingTimerDuration ? (
@@ -4957,16 +5106,50 @@ function MainShelfApp() {
                   </div>
                 ) : (
                   <>
+                    <button
+                      onClick={() => {
+                        audioManager.playButtonHum();
+                        setIsSceneChronoMinimized(true);
+                      }}
+                      title="Minimize timer in scene"
+                      aria-label="Minimize timer in scene"
+                      style={{
+                        height: 23,
+                        padding: '0 10px',
+                        borderRadius: 999,
+                        border: '1px solid rgba(255, 248, 240, 0.22)',
+                        background: 'rgba(255, 248, 240, 0.09)',
+                        color: '#e8dfd3',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                        marginBottom: 7
+                      }}
+                    >
+                      <svg
+                        width="13"
+                        height="13"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.3"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <polyline points="17 14 12 9 7 14" />
+                      </svg>
+                    </button>
+
                     <div
                       style={{
-                        fontSize: hasChronoHours ? 33 : 44,
+                        fontSize: hasChronoHours ? 32 : 42,
                         fontWeight: 500,
                         letterSpacing: '0.01em',
                         lineHeight: 1,
                         color: '#faf5ec',
                         fontVariantNumeric: 'tabular-nums',
-                        marginTop: 10,
-                        marginBottom: 16
+                        marginBottom: 13
                       }}
                     >
                       {formatChronometerDigits(displayChronoSeconds)}
@@ -5218,9 +5401,15 @@ function MainShelfApp() {
                 </div>
               )}
             </div>
+            )}
 
             {/* PHONE ERGONOMIC BOTTOM CONTROLS (Interactive buttons positioned cleanly below the open book!) */}
-            {isMobile && (
+            {isMobile &&
+              !(
+                isSceneChronoMinimized &&
+                tableStage === 'reading-active' &&
+                !(chronoMode === 'timer' && isPickingTimerDuration)
+              ) && (
               <div
                 style={{
                   position: 'absolute',
@@ -6143,6 +6332,7 @@ function MainShelfApp() {
             softDim={true}
             themeProgressRef={themeProgressRef}
           />
+          <group userData={{ isMainShelfGroup: true }}>
           <ArchitecturalBookcase shelfCount={totalShelves} themeProgressRef={themeProgressRef} />
 
           {isFestiveSkin && (
@@ -6240,6 +6430,7 @@ function MainShelfApp() {
                 />
               );
             })}
+          </group>
 
           <TrashcanDeleteDirector
             activeRun={activeDeleteRun}
