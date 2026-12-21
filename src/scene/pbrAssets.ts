@@ -1,6 +1,26 @@
 import * as THREE from 'three';
-import { getFoilColors } from '../books/bookUtils';
-import type { BookPageEntry, FoilStyle } from '../db';
+import { getFoilColors, getInstantCoverSrc, upgradeBookCoverUrl } from '../books/bookUtils';
+import type { BookPageEntry, FoilStyle, SavedBook } from '../db';
+
+// Persistent GPU texture caches so StrictMode remounts, shelf switches, or trashcan throws NEVER blank out or re-upload covers/spines!
+export const persistentCoverTexCache = new Map<string, THREE.Texture>();
+export const persistentSpineTexCache = new Map<string, THREE.Texture>();
+
+export function getCachedBookGpuTextures(book: SavedBook): {
+  coverTex: THREE.Texture | null;
+  spineTex: THREE.Texture | null;
+} {
+  const upgradedUrl = book.coverUrl ? upgradeBookCoverUrl(book.coverUrl) : '';
+  const instantSrc = getInstantCoverSrc(book);
+  const coverTex =
+    (upgradedUrl && persistentCoverTexCache.get(upgradedUrl)) ||
+    (instantSrc && persistentCoverTexCache.get(instantSrc)) ||
+    (book.coverDataUrl && persistentCoverTexCache.get(book.coverDataUrl)) ||
+    (book.coverUrl && persistentCoverTexCache.get(book.coverUrl)) ||
+    null;
+  const spineTex = (book.spineUrl && persistentSpineTexCache.get(book.spineUrl)) || null;
+  return { coverTex, spineTex };
+}
 
 // Singleton procedural PBR textures & environment map so zero duplicate canvases leak into VRAM
 

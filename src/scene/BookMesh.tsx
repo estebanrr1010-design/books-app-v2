@@ -20,12 +20,10 @@ import {
   createPublisherSpinePBR,
   createPublisherFrontCoverTexture,
   createPublisherBackCoverTexture,
-  createOpenPageTexture
+  createOpenPageTexture,
+  persistentCoverTexCache,
+  persistentSpineTexCache
 } from './pbrAssets';
-
-// Persistent GPU texture caches so StrictMode remounts, shelf switches, or material edits NEVER blank out covers or spines!
-const persistentCoverTexCache = new Map<string, THREE.Texture>();
-const persistentSpineTexCache = new Map<string, THREE.Texture>();
 
 const VEC_ONE = new THREE.Vector3(1, 1, 1);
 const VEC_TINY = new THREE.Vector3(0.01, 0.01, 0.01);

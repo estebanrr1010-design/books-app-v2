@@ -618,6 +618,9 @@ function buildCasaDelLibroCoverUrl(ean: string): string {
   return `https://imagessl${last1}.casadellibro.com/a/l/s7/${last2}/${ean}.webp`;
 }
 
+const OPENLIBRARY_SEARCH_FIELDS =
+  'key,title,author_name,number_of_pages_median,cover_i,isbn,editions,editions.number_of_pages,editions.physical_dimensions,editions.physical_format';
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function fetchJsonWithTimeout(url: string, timeoutMs = 6500): Promise<any | null> {
   const ctrl = new AbortController();
@@ -631,6 +634,119 @@ async function fetchJsonWithTimeout(url: string, timeoutMs = 6500): Promise<any 
   } finally {
     window.clearTimeout(timer);
   }
+}
+
+async function fetchTextWithTimeout(
+  url: string,
+  timeoutMs = 5200,
+  headers?: Record<string, string>
+): Promise<string | null> {
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal, headers });
+    if (!res.ok) return null;
+    return await res.text();
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+interface CasaDelLibroFichaSpecs {
+  pageCount?: number;
+  heightCm?: number;
+  widthCm?: number;
+  thickCm?: number;
+  format?: string;
+  synopsis?: string;
+}
+
+function parseSpanishMetricCm(valStr: string, unitStr?: string): number | null {
+  const clean = parseFloat(valStr.replace(',', '.'));
+  if (!Number.isFinite(clean) || clean <= 0) return null;
+  const u = (unitStr || 'cm').toLowerCase();
+  if (u === 'mm') return clean / 10;
+  // Values >= 45 without unit on book dimensions are in millimeters (e.g. 190 -> 19.0 cm)
+  if (!unitStr && clean >= 45) return clean / 10;
+  return clean;
+}
+
+function extractCasaDelLibroFichaSpecs(md: string): CasaDelLibroFichaSpecs {
+  const out: CasaDelLibroFichaSpecs = {};
+  if (!md) return out;
+
+  const pagesMatch = md.match(
+    /n[uú]mero\s+de\s+p[aá]ginas\s*:\s*\*{0,3}\s*(\d{2,5})\b/i
+  );
+  if (pagesMatch) {
+    const p = parseInt(pagesMatch[1], 10);
+    if (p >= 16 && p <= 5000) out.pageCount = p;
+  }
+
+  const altoMatch = md.match(
+    /\balto\s*:\s*\*{0,3}\s*([\d]+(?:[.,]\d+)?)\s*(cm|mm)?\b/i
+  );
+  if (altoMatch) {
+    const cm = parseSpanishMetricCm(altoMatch[1], altoMatch[2]);
+    if (cm && cm >= 10 && cm <= 38) out.heightCm = cm;
+  }
+
+  const anchoMatch = md.match(
+    /\bancho\s*:\s*\*{0,3}\s*([\d]+(?:[.,]\d+)?)\s*(cm|mm)?\b/i
+  );
+  if (anchoMatch) {
+    const cm = parseSpanishMetricCm(anchoMatch[1], anchoMatch[2]);
+    if (cm && cm >= 7 && cm <= 30) out.widthCm = cm;
+  }
+
+  const gruesoMatch = md.match(
+    /\bgrueso\s*:\s*\*{0,3}\s*([\d]+(?:[.,]\d+)?)\s*(cm|mm)?\b/i
+  );
+  if (gruesoMatch) {
+    const cm = parseSpanishMetricCm(gruesoMatch[1], gruesoMatch[2]);
+    if (cm && cm >= 0.3 && cm <= 11) out.thickCm = cm;
+  }
+
+  const encMatch = md.match(/\bencuadernaci[oó]n\s*:\s*\*{0,3}\s*([^\n*]+)/i);
+  if (encMatch) {
+    const mapped = mapRawBindingFormat(encMatch[1]);
+    if (mapped) out.format = mapped;
+  }
+
+  const fichaIdx = md.search(/##\s*Ficha\s+T[eé]cnica/i);
+  if (fichaIdx > 120) {
+    const beforeFicha = md.slice(Math.max(0, fichaIdx - 2200), fichaIdx);
+    const resenaMatch = beforeFicha.match(
+      /(?:Sinopsis|Resumen)\s+de\s+[^\n]+\n+([\s\S]{60,1600}?)(?:\n+Ver\s+m[aá]s|\n*$)/i
+    );
+    if (resenaMatch?.[1]) {
+      const cleaned = resenaMatch[1]
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+        .replace(/[*_#]+/g, '')
+        .replace(/\s+\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+      if (cleaned.length >= 50) out.synopsis = cleaned;
+    }
+  }
+
+  return out;
+}
+
+async function fetchCasaDelLibroFichaByUrl(rawUrl?: string): Promise<CasaDelLibroFichaSpecs | null> {
+  if (!rawUrl) return null;
+  const fullUrl = rawUrl.startsWith('http')
+    ? rawUrl
+    : `https://www.casadellibro.com${rawUrl.startsWith('/') ? '' : '/'}${rawUrl}`;
+  // X-Engine: direct parses Casa del Libro's SSR HTML directly (~2.4s instead of 18s headless Chromium!)
+  const md = await fetchTextWithTimeout(`https://r.jina.ai/${fullUrl}`, 8500, {
+    'X-Engine': 'direct',
+    'X-Return-Format': 'markdown'
+  });
+  if (!md) return null;
+  return extractCasaDelLibroFichaSpecs(md);
 }
 
 export async function lookupBookByIsbn(rawIsbn: string): Promise<ResolvedBookData | null> {
@@ -654,32 +770,21 @@ export async function lookupBookByIsbn(rawIsbn: string): Promise<ResolvedBookDat
   // 6. Internet Archive Metadata Search (classic biographies, academic & historical non-fiction)
   const [
     olEdList,
-    olSearchList,
-    gbStrictList,
-    gbRawList,
+    olSearchRes,
+    gbStrictRes,
     cdlList,
     appleEsList,
     appleGlobalList,
     archiveRes
   ] = await Promise.all([
     Promise.all(isbnVariants.map((v) => fetchJsonWithTimeout(`https://openlibrary.org/isbn/${v}.json`))),
-    Promise.all(
-      isbnVariants.map((v) =>
-        fetchJsonWithTimeout(`https://openlibrary.org/search.json?q=${encodeURIComponent(v)}&limit=3`)
-      )
+    fetchJsonWithTimeout(
+      `https://openlibrary.org/search.json?q=${encodeURIComponent(
+        primary13
+      )}&fields=${OPENLIBRARY_SEARCH_FIELDS}&limit=3`
     ),
-    Promise.all(
-      isbnVariants.map((v) =>
-        fetchJsonWithTimeout(`https://www.googleapis.com/books/v1/volumes?q=isbn:${v}`)
-      )
-    ),
-    Promise.all(
-      [primary13, ...(hyphGuess ? [hyphGuess] : [])].map((q) =>
-        fetchJsonWithTimeout(
-          `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(`"${q}"`)}&maxResults=3`
-        )
-      )
-    ),
+    // Single primary Google Books query avoids 429 Too Many Requests IP throttling!
+    fetchJsonWithTimeout(`https://www.googleapis.com/books/v1/volumes?q=isbn:${primary13}`),
     Promise.all(
       isbnVariants.map((v) =>
         fetchJsonWithTimeout(
@@ -707,10 +812,8 @@ export async function lookupBookByIsbn(rawIsbn: string): Promise<ResolvedBookDat
   ]);
 
   const olEd = olEdList.find(Boolean) || null;
-  const olSearchDoc =
-    olSearchList
-      .flatMap((r) => r?.docs || [])
-      .find(Boolean) || null;
+  const olSearchDoc = (olSearchRes?.docs || []).find(Boolean) || null;
+  const olSubEdition = olSearchDoc?.editions?.docs?.[0] || null;
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const matchesVariantInGb = (item: any): boolean => {
@@ -722,11 +825,15 @@ export async function lookupBookByIsbn(rawIsbn: string): Promise<ResolvedBookDat
     return isbnVariants.some((v) => blob.includes(v));
   };
 
-  const gbStrictItems = gbStrictList.flatMap((r) => r?.items || []).filter(Boolean);
-  const gbRawItems = gbRawList
-    .flatMap((r) => r?.items || [])
-    .filter((it) => it && matchesVariantInGb(it));
-  const gbVolumes = [...gbStrictItems, ...gbRawItems];
+  let gbVolumes = (gbStrictRes?.items || []).filter(Boolean);
+  if (gbVolumes.length === 0) {
+    const fallbackQ = hyphGuess || primary13;
+    const gbRawRes = await fetchJsonWithTimeout(
+      `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(`"${fallbackQ}"`)}&maxResults=3`,
+      4200
+    );
+    gbVolumes = (gbRawRes?.items || []).filter((it: unknown) => it && matchesVariantInGb(it));
+  }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let gbItem: any =
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -762,6 +869,11 @@ export async function lookupBookByIsbn(rawIsbn: string): Promise<ResolvedBookDat
   if (!olEd && !olSearchDoc && !gbItem && !cdlItem && !appleItem && !archiveDoc) {
     return null;
   }
+
+  // Kick off Casa del Libro Ficha Técnica SSR fetch immediately in parallel with any GB/OL follow-ups!
+  const cdlFichaPromise: Promise<CasaDelLibroFichaSpecs | null> = cdlItem?.url
+    ? fetchCasaDelLibroFichaByUrl(String(cdlItem.url))
+    : Promise.resolve(null);
 
   if (gbItem?.id && (!gbItem.volumeInfo?.dimensions || !gbItem.volumeInfo?.pageCount)) {
     const deepData = await fetchJsonWithTimeout(
@@ -822,6 +934,8 @@ export async function lookupBookByIsbn(rawIsbn: string): Promise<ResolvedBookDat
   let pageCount: number | undefined = undefined;
   if (olEd?.number_of_pages && Number(olEd.number_of_pages) > 0) {
     pageCount = Number(olEd.number_of_pages);
+  } else if (olSubEdition?.number_of_pages && Number(olSubEdition.number_of_pages) > 0) {
+    pageCount = Number(olSubEdition.number_of_pages);
   } else if (gbItem?.volumeInfo?.pageCount && Number(gbItem.volumeInfo.pageCount) > 0) {
     pageCount = Number(gbItem.volumeInfo.pageCount);
   } else if (gbItem?.volumeInfo?.printedPageCount && Number(gbItem.volumeInfo.printedPageCount) > 0) {
@@ -850,9 +964,10 @@ export async function lookupBookByIsbn(rawIsbn: string): Promise<ResolvedBookDat
     }
   }
 
-  const format =
+  let format =
     mapRawBindingFormat(cdlItem?.encuadernation) ||
     mapRawBindingFormat(olEd?.physical_format) ||
+    mapRawBindingFormat(olSubEdition?.physical_format) ||
     mapRawBindingFormat(gbItem?.volumeInfo?.printType);
 
   let customHeight: number | undefined = undefined;
@@ -864,19 +979,62 @@ export async function lookupBookByIsbn(rawIsbn: string): Promise<ResolvedBookDat
     const h = parseDimensionUnit(gbDim.height);
     const w = parseDimensionUnit(gbDim.width);
     const t = parseDimensionUnit(gbDim.thickness);
-    if (h) customHeight = THREE.MathUtils.clamp(h / 10, 1.75, 2.75);
-    if (w) customDepth = THREE.MathUtils.clamp(w / 10, 1.25, 1.95);
+    if (h) customHeight = THREE.MathUtils.clamp(h / 10, 1.70, 2.75);
+    if (w) customDepth = THREE.MathUtils.clamp(w / 10, 1.15, 1.95);
     if (t) customThickness = THREE.MathUtils.clamp(t / 10, 0.12, 0.95);
   }
 
-  if (!customHeight && olEd?.physical_dimensions) {
-    const parsed = parseThreePartDimensions(olEd.physical_dimensions);
+  const rawOlDimensions = olEd?.physical_dimensions || olSubEdition?.physical_dimensions;
+  if (!customHeight && rawOlDimensions) {
+    const parsed = parseThreePartDimensions(rawOlDimensions);
     if (parsed) {
-      customHeight = THREE.MathUtils.clamp(parsed.heightCm / 10, 1.75, 2.75);
-      customDepth = THREE.MathUtils.clamp(parsed.depthCm / 10, 1.25, 1.95);
+      customHeight = THREE.MathUtils.clamp(parsed.heightCm / 10, 1.70, 2.75);
+      customDepth = THREE.MathUtils.clamp(parsed.depthCm / 10, 1.15, 1.95);
       if (parsed.thicknessCm) {
         customThickness = THREE.MathUtils.clamp(parsed.thicknessCm / 10, 0.12, 0.95);
       }
+    }
+  }
+
+  // Exact Spanish & Biography Ficha Técnica Enrichment from Casa del Libro product page (Número de páginas + Alto × Ancho × Grueso!)
+  let cdlSynopsis = '';
+  if (cdlItem?.url && (!customHeight || !customDepth || !customThickness || !pageCount || Boolean(cdlItem))) {
+    const cdlSpecs = await cdlFichaPromise;
+    if (cdlSpecs) {
+      if (cdlSpecs.pageCount && (!pageCount || Boolean(cdlItem))) {
+        // Prefer exact Spanish edition page count over English work median!
+        pageCount = cdlSpecs.pageCount;
+      }
+      if (!customHeight && cdlSpecs.heightCm) {
+        customHeight = THREE.MathUtils.clamp(cdlSpecs.heightCm / 10, 1.70, 2.75);
+      }
+      if (!customDepth && cdlSpecs.widthCm) {
+        customDepth = THREE.MathUtils.clamp(cdlSpecs.widthCm / 10, 1.15, 1.95);
+      }
+      if (!customThickness && cdlSpecs.thickCm) {
+        customThickness = THREE.MathUtils.clamp(cdlSpecs.thickCm / 10, 0.12, 0.95);
+      }
+      if (!format && cdlSpecs.format) {
+        format = cdlSpecs.format;
+      }
+      if (cdlSpecs.synopsis) {
+        cdlSynopsis = cdlSpecs.synopsis;
+      }
+    }
+  }
+
+  // Authentic Spanish editorial binding proportions fallback if Ficha Técnica had no explicit cm measurements
+  if (cdlItem && (!customHeight || !customDepth)) {
+    const encRaw = `${cdlItem.encuadernation || ''} ${cdlItem.editorial || ''}`.toLowerCase();
+    if (encRaw.includes('bolsillo') || encRaw.includes('pocket')) {
+      if (!customHeight) customHeight = 1.90;
+      if (!customDepth) customDepth = 1.25;
+    } else if (encRaw.includes('dura') || encRaw.includes('carton')) {
+      if (!customHeight) customHeight = 2.34;
+      if (!customDepth) customDepth = 1.54;
+    } else if (encRaw.includes('blanda') || encRaw.includes('rústica') || encRaw.includes('rustica')) {
+      if (!customHeight) customHeight = 2.26;
+      if (!customDepth) customDepth = 1.48;
     }
   }
 
@@ -904,6 +1062,7 @@ export async function lookupBookByIsbn(rawIsbn: string): Promise<ResolvedBookDat
 
   let blurb = stripHtmlTags(
     gbItem?.volumeInfo?.description ||
+      cdlSynopsis ||
       appleItem?.description ||
       olEd?.description?.value ||
       olEd?.description ||
@@ -930,7 +1089,9 @@ export async function lookupBookByIsbn(rawIsbn: string): Promise<ResolvedBookDat
         : Promise.resolve(null),
       !pageCount || !coverUrl
         ? fetchJsonWithTimeout(
-            `https://openlibrary.org/search.json?q=${encodeURIComponent(searchPhrase)}&limit=4`,
+            `https://openlibrary.org/search.json?q=${encodeURIComponent(
+              searchPhrase
+            )}&fields=${OPENLIBRARY_SEARCH_FIELDS}&limit=4`,
             4000
           )
         : Promise.resolve(null)
@@ -1009,7 +1170,9 @@ export async function searchBooksByQuery(query: string): Promise<ResolvedBookDat
       5000
     ),
     fetchJsonWithTimeout(
-      `https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&limit=5`,
+      `https://openlibrary.org/search.json?q=${encodeURIComponent(
+        q
+      )}&fields=${OPENLIBRARY_SEARCH_FIELDS}&limit=5`,
       5000
     )
   ]);
@@ -1104,4 +1267,83 @@ export async function searchBooksByQuery(query: string): Promise<ResolvedBookDat
   }
 
   return results.slice(0, 10);
+}
+
+const backfilledBookIdsInSession = new Set<number>();
+let isBackfillingDimensions = false;
+
+/**
+ * Quietly upgrades existing shelf books (especially Spanish 978-84 / 979-13 & biography ISBNs added earlier)
+ * that lacked physical dimensions or fell back to generic 300/320 page counts.
+ */
+export function backfillMissingBookDimensions(books: SavedBook[]): void {
+  if (isBackfillingDimensions || typeof window === 'undefined') return;
+  const candidates = books.filter((b) => {
+    if (b.id === undefined || backfilledBookIdsInSession.has(b.id)) return false;
+    const clean = (b.isbn || '').replace(/[^0-9X]/gi, '');
+    if (clean.length !== 10 && clean.length !== 13) return false;
+    try {
+      if (localStorage.getItem(`book_dim_v3_${b.id}`) === '1') return false;
+    } catch {
+      // ignore
+    }
+    const isSpanishIsbn = clean.startsWith('97884') || clean.startsWith('97913');
+    if (b.customHeight && b.customDepth && b.customThickness && b.pageCount !== 320 && !isSpanishIsbn) {
+      return false;
+    }
+    return (
+      !b.customHeight ||
+      !b.customThickness ||
+      b.pageCount === 320 ||
+      b.pageCount === 300 ||
+      isSpanishIsbn
+    );
+  });
+
+  if (candidates.length === 0) return;
+  isBackfillingDimensions = true;
+
+  void (async () => {
+    try {
+      for (const b of candidates) {
+        if (b.id === undefined) continue;
+        backfilledBookIdsInSession.add(b.id);
+        const clean = (b.isbn || '').replace(/[^0-9X]/gi, '');
+        const isSpanishIsbn = clean.startsWith('97884') || clean.startsWith('97913');
+        const resolved = await lookupBookByIsbn(b.isbn);
+        if (!resolved) continue;
+
+        const patch: Partial<SavedBook> = {};
+        if ((!b.customHeight || isSpanishIsbn) && resolved.customHeight) {
+          patch.customHeight = resolved.customHeight;
+        }
+        if ((!b.customDepth || isSpanishIsbn) && resolved.customDepth) {
+          patch.customDepth = resolved.customDepth;
+        }
+        if ((!b.customThickness || isSpanishIsbn) && resolved.customThickness) {
+          patch.customThickness = resolved.customThickness;
+        }
+        if (
+          resolved.pageCount &&
+          resolved.pageCount > 0 &&
+          (!b.pageCount || b.pageCount === 320 || b.pageCount === 300 || isSpanishIsbn)
+        ) {
+          patch.pageCount = resolved.pageCount;
+        }
+
+        if (Object.keys(patch).length > 0) {
+          await db.books.update(b.id, patch).catch(() => {});
+        }
+        if (resolved.customHeight || resolved.pageCount) {
+          try {
+            localStorage.setItem(`book_dim_v3_${b.id}`, '1');
+          } catch {
+            // ignore
+          }
+        }
+      }
+    } finally {
+      isBackfillingDimensions = false;
+    }
+  })();
 }

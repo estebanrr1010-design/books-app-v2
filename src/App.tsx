@@ -18,6 +18,7 @@ import {
   SHELF_THICKNESS,
   SHELF_WIDTH,
   BOOK_GAP,
+  backfillMissingBookDimensions,
   computeAdaptiveShelfFraming,
   getBookDimensions,
   extractRichCoverColor,
@@ -81,7 +82,7 @@ function formatChronometerDigits(totalSec: number): string {
   return `${mm}:${ss}`;
 }
 
-const APP_BUILD_VERSION = 'v2.7.3';
+const APP_BUILD_VERSION = 'v2.7.4';
 
 function computeExactViewportHeight(): number {
   if (typeof window === 'undefined') return 844;
@@ -244,6 +245,7 @@ function MainShelfApp() {
   useEffect(() => {
     if (allBooks.length > 0) {
       prewarmBookCovers(allBooks);
+      backfillMissingBookDimensions(allBooks);
     }
   }, [allBooks]);
 
@@ -4138,12 +4140,7 @@ function MainShelfApp() {
                   alignItems: 'center'
                 }}
               >
-                <div>
-                  <div style={{ fontSize: 12, fontWeight: 600 }}>🎄 Festive Skin</div>
-                  <div style={{ fontSize: 10.5, color: '#a39a90' }}>
-                    Lights, snow &amp; bronze tree (auto until Jan 7)
-                  </div>
-                </div>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>🎄 Festive Skin</span>
                 <button
                   onClick={() => {
                     audioManager.playButtonHum();
@@ -4509,7 +4506,7 @@ function MainShelfApp() {
           <SceneThemeController
             theme={theme}
             themeProgressRef={themeProgressRef}
-            shadowActivityKey={`${books.length}:${totalShelves}:${selectedId ?? 'n'}:${hoveredBookId ?? 'n'}:${highlightedBookId ?? 'n'}:${isHoldingPlacingBook ? `${hoveredPlacement?.row ?? 0}-${hoveredPlacement?.slot ?? 0}` : '0'}:${isDeletingBook ? '1' : '0'}:${isTableActive ? tableStage : '0'}:${isBookOpen ? openPageIndex : 'c'}:${bookTiltEnabled ? 't' : 'f'}:${isFestiveSkin ? 'xmas' : 'std'}:${lampMood}:${theme}`}
+            shadowActivityKey={`${books.length}:${totalShelves}:${selectedId ?? 'n'}:${hoveredBookId ?? 'n'}:${highlightedBookId ?? 'n'}:${isHoldingPlacingBook ? `${hoveredPlacement?.row ?? 0}-${hoveredPlacement?.slot ?? 0}` : '0'}:DEL${isDeletingBook ? '1' : '0'}:${isTableActive ? tableStage : '0'}:${isBookOpen ? openPageIndex : 'c'}:${bookTiltEnabled ? 't' : 'f'}:${isFestiveSkin ? 'xmas' : 'std'}:${lampMood}:${theme}`}
           />
 
           <CameraController

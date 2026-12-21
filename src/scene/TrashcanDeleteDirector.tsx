@@ -1,14 +1,13 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { SavedBook } from '../db';
 import {
-  SHELF_THICKNESS,
   getBookDimensions,
   getBookcaseFloorY
 } from '../books/bookUtils';
 import { audioManager } from '../audio/SoundSystem';
-import { BookMesh } from './BookMesh';
+import { getCachedBookGpuTextures, getSharedPageTextures } from './pbrAssets';
 import { SilverWireTrashcan, type SilverWireTrashcanHandle } from './SilverWireTrashcan';
 
 export interface TrashcanDeleteRunSpec {
@@ -43,14 +42,13 @@ function smoothstepRange(edge0: number, edge1: number, x: number): number {
 export function TrashcanDeleteDirector({
   activeRun,
   totalShelves,
-  isMobile,
   neutralCamZ = 9.94,
   controlsRef,
   onRunFinished
 }: {
   activeRun: TrashcanDeleteRunSpec | null;
   totalShelves: number;
-  isMobile: boolean;
+  isMobile?: boolean;
   neutralCamZ?: number;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   controlsRef: React.RefObject<any>;
@@ -58,11 +56,11 @@ export function TrashcanDeleteDirector({
 }) {
   const trashcanRef = useRef<SilverWireTrashcanHandle>(null!);
   const fallingBookWrapRef = useRef<THREE.Group>(null!);
-  const dummyPointerRef = useRef({ x: 0, y: 0 });
-  const lookDummy = useMemo(() => new THREE.Object3D(), []);
+  const lookDummy = useMemo(() => new THREE.PerspectiveCamera(), []);
 
   const elapsedRef = useRef(0);
   const currentRunIdRef = useRef<number>(-1);
+  const prewarmFramesRef = useRef(0);
   const playedSlideInRef = useRef(false);
   const playedCatchRef = useRef(false);
   const playedSlideOutRef = useRef(false);
@@ -81,9 +79,25 @@ export function TrashcanDeleteDirector({
     const dt = Math.min(delta, 0.05);
 
     if (!activeRun) {
-      if (trashcanRef.current?.group) trashcanRef.current.group.visible = false;
+      // Pre-warm all SilverWireTrashcan shaders & textures invisibly inside the camera frustum (behind the opaque backpanel)
+      // during the initial 2 splash-screen frames so throwing a book away later has 0.0ms shader compilation or texture-upload freeze!
+      if (prewarmFramesRef.current < 2) {
+        prewarmFramesRef.current += 1;
+        if (trashcanRef.current?.group) {
+          trashcanRef.current.group.visible = true;
+          trashcanRef.current.group.position.set(0, 0, -3.5);
+          trashcanRef.current.group.scale.setScalar(0.0001);
+        }
+      } else if (trashcanRef.current?.group && trashcanRef.current.group.visible) {
+        trashcanRef.current.group.visible = false;
+        trashcanRef.current.group.scale.setScalar(1);
+      }
       if (fallingBookWrapRef.current) fallingBookWrapRef.current.visible = false;
       return;
+    }
+
+    if (trashcanRef.current?.group) {
+      trashcanRef.current.group.scale.setScalar(1);
     }
 
     if (currentRunIdRef.current !== activeRun.runId) {
@@ -396,50 +410,68 @@ export function TrashcanDeleteDirector({
   });
 
   const neutralBook = activeRun?.book ?? null;
-  const zeroBookTopCompY = useMemo(() => {
-    if (!neutralBook) return 0;
-    const dim = getBookDimensions(neutralBook);
-    return -(-1.25 + SHELF_THICKNESS / 2 + dim.height / 2);
-  }, [neutralBook]);
 
   return (
     <>
       <SilverWireTrashcan ref={trashcanRef} visible={false} />
 
       <group ref={fallingBookWrapRef} visible={false}>
-        {neutralBook && (
-          <group position={[0, zeroBookTopCompY, 0]}>
-            <BookMesh
-              book={neutralBook}
-              shelfX={0}
-              shelfRow={0}
-              leanAngleZ={0}
-              totalShelves={1}
-              isSelected={false}
-              isFlipped={false}
-              isBookOpen={false}
-              showDetailsSheet={false}
-              entryCount={0}
-              pageTurnSignal={0}
-              isDeleting={false}
-              isHighlighted={false}
-              isPlacing={false}
-              isHovered={false}
-              isNeighborHovered={false}
-              isEditingOrAdding={true}
-              isBrowseMode={false}
-              isMobile={isMobile}
-              hasSelection={false}
-              placementMode="glide"
-              ghostNormPos={null}
-              pointerPos={dummyPointerRef}
-              onHover={() => {}}
-              onUnhover={() => {}}
-              onSelect={() => {}}
-            />
-          </group>
-        )}
+        {neutralBook && <FallingClosedBookMesh book={neutralBook} />}
       </group>
     </>
+  );
+}
+
+// Zero-freeze closed falling book mesh reusing already-resident GPU cover/spine textures (0 synchronous 2D canvases or open-wing geometry loops!)
+function FallingClosedBookMesh({ book }: { book: SavedBook }) {
+  const dim = useMemo(() => getBookDimensions(book), [book]);
+  const materials = useMemo(() => {
+    const { coverTex, spineTex } = getCachedBookGpuTextures(book);
+    const sharedPages = getSharedPageTextures();
+    const baseHex = book.extractedColor || book.color || '#523b2c';
+
+    const frontMat = new THREE.MeshStandardMaterial({
+      ...(coverTex ? { map: coverTex, color: '#ffffff' } : { color: baseHex }),
+      roughness: 0.44,
+      metalness: 0.02
+    });
+    const backMat = new THREE.MeshStandardMaterial({
+      color: baseHex,
+      roughness: 0.56,
+      metalness: 0.02
+    });
+    const topBotMat = new THREE.MeshStandardMaterial({
+      map: sharedPages.topBottomMap,
+      roughness: 0.86,
+      color: '#fcf7ec'
+    });
+    const foreEdgeMat = new THREE.MeshStandardMaterial({
+      map: sharedPages.foreEdgeMap,
+      roughness: 0.86,
+      color: '#fcf7ec'
+    });
+    const spineMat = new THREE.MeshStandardMaterial({
+      ...(spineTex ? { map: spineTex, color: '#ffffff' } : { color: baseHex }),
+      roughness: 0.50,
+      metalness: 0.04
+    });
+
+    return [frontMat, backMat, topBotMat, topBotMat, spineMat, foreEdgeMat];
+  }, [book]);
+
+  useEffect(() => {
+    return () => {
+      materials[0].dispose();
+      materials[1].dispose();
+      materials[2].dispose();
+      materials[4].dispose();
+      materials[5].dispose();
+    };
+  }, [materials]);
+
+  return (
+    <mesh material={materials} frustumCulled={false}>
+      <boxGeometry args={[dim.thickness, dim.height, dim.depth]} />
+    </mesh>
   );
 }

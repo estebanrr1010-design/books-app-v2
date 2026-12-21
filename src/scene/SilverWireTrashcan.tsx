@@ -150,9 +150,15 @@ const PAPER_BALL_SPECS: PaperBallSpec[] = [
 ];
 
 // Sculpts an authentic faceted origami-folded crumpled paper ball with sharp angular crease ridges & dented facets
-function createCrumpledPaperGeometry(radius: number, seed: number): THREE.BufferGeometry {
+function createCrumpledPaperGeometry(
+  radius: number,
+  seed: number,
+  tintHex: string
+): THREE.BufferGeometry {
   const geom = new THREE.IcosahedronGeometry(radius, 3);
   const pos = geom.attributes.position;
+  const tintColor = new THREE.Color(tintHex);
+  const colors = new Float32Array(pos.count * 3);
 
   // Deterministic pseudo-random fold planes from seed
   const planes: Array<{ ax: number; ay: number; az: number; freq: number; phase: number; amp: number }> = [];
@@ -203,8 +209,13 @@ function createCrumpledPaperGeometry(radius: number, seed: number): THREE.Buffer
       ny * radius * disp * squashY,
       nz * radius * disp
     );
+
+    colors[i * 3] = tintColor.r;
+    colors[i * 3 + 1] = tintColor.g;
+    colors[i * 3 + 2] = tintColor.b;
   }
 
+  geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geom.computeVertexNormals();
   return geom;
 }
@@ -250,32 +261,29 @@ export const SilverWireTrashcan = React.memo(
     const paperGrainBump = useMemo(() => getSharedPaperGrainBumpTexture(), []);
 
     const materials = useMemo(() => {
-      const chromeRimMat = new THREE.MeshPhysicalMaterial({
-        color: '#e3e8ef',
+      // Fast metallic MeshStandardMaterials share the exact scene standard shader chunks (0ms mid-throw compile!)
+      const chromeRimMat = new THREE.MeshStandardMaterial({
+        color: '#e5eaf1',
         metalness: 0.92,
-        roughness: 0.20,
-        clearcoat: 0.35,
-        clearcoatRoughness: 0.18
+        roughness: 0.18
       });
 
-      const brushedBaseMat = new THREE.MeshPhysicalMaterial({
-        color: '#c9d0da',
+      const brushedBaseMat = new THREE.MeshStandardMaterial({
+        color: '#cbd2dc',
         metalness: 0.88,
-        roughness: 0.30,
-        clearcoat: 0.20,
+        roughness: 0.28,
         side: THREE.DoubleSide
       });
 
-      const wireMeshMat = new THREE.MeshPhysicalMaterial({
+      const wireMeshMat = new THREE.MeshStandardMaterial({
         map: wireAssets.wireMap,
         alphaMap: wireAssets.wireAlpha,
         bumpMap: wireAssets.wireBump,
         bumpScale: 0.018,
         alphaTest: 0.40,
-        color: '#e6ebf2',
-        metalness: 0.88,
-        roughness: 0.25,
-        clearcoat: 0.25,
+        color: '#e8edf4',
+        metalness: 0.89,
+        roughness: 0.23,
         side: THREE.DoubleSide
       });
 
@@ -286,38 +294,39 @@ export const SilverWireTrashcan = React.memo(
         depthWrite: false
       });
 
-      const paperMats = PAPER_BALL_SPECS.map(
-        (spec) =>
-          new THREE.MeshStandardMaterial({
-            map: paperAssets.paperMap,
-            bumpMap: paperAssets.paperBump,
-            bumpScale: 0.026,
-            roughnessMap: paperGrainBump,
-            color: spec.tint,
-            roughness: 0.90,
-            metalness: 0.0,
-            flatShading: true
-          })
-      );
+      const sharedPaperMat = new THREE.MeshStandardMaterial({
+        map: paperAssets.paperMap,
+        bumpMap: paperAssets.paperBump,
+        bumpScale: 0.024,
+        roughnessMap: paperGrainBump,
+        color: '#ffffff',
+        vertexColors: true,
+        roughness: 0.90,
+        metalness: 0.0,
+        flatShading: true
+      });
 
       return {
         chromeRimMat,
         brushedBaseMat,
         wireMeshMat,
         shadowMat,
-        paperMats,
+        sharedPaperMat,
         dispose: () => {
           chromeRimMat.dispose();
           brushedBaseMat.dispose();
           wireMeshMat.dispose();
           shadowMat.dispose();
-          paperMats.forEach((m) => m.dispose());
+          sharedPaperMat.dispose();
         }
       };
     }, [wireAssets, floorAssets, paperAssets, paperGrainBump]);
 
     const paperGeoms = useMemo(
-      () => PAPER_BALL_SPECS.map((spec) => createCrumpledPaperGeometry(spec.radius, spec.seed)),
+      () =>
+        PAPER_BALL_SPECS.map((spec) =>
+          createCrumpledPaperGeometry(spec.radius, spec.seed, spec.tint)
+        ),
       []
     );
 
@@ -414,7 +423,12 @@ export const SilverWireTrashcan = React.memo(
     return (
       <group ref={groupRef} visible={visible}>
         {/* Soft floor contact shadow beneath the wastebasket */}
-        <mesh position={[0, 0.008, 0]} rotation={[-Math.PI / 2, 0, 0]} material={materials.shadowMat}>
+        <mesh
+          position={[0, 0.008, 0]}
+          rotation={[-Math.PI / 2, 0, 0]}
+          material={materials.shadowMat}
+          frustumCulled={false}
+        >
           <planeGeometry args={[TRASHCAN_TOP_RADIUS * 2.45, TRASHCAN_TOP_RADIUS * 2.45]} />
         </mesh>
 
@@ -423,8 +437,7 @@ export const SilverWireTrashcan = React.memo(
           position={[0, 0.032, 0]}
           rotation={[Math.PI / 2, 0, 0]}
           material={materials.chromeRimMat}
-          castShadow
-          receiveShadow
+          frustumCulled={false}
         >
           <torusGeometry args={[TRASHCAN_BOTTOM_RADIUS, 0.032, 14, 40]} />
         </mesh>
@@ -433,8 +446,7 @@ export const SilverWireTrashcan = React.memo(
         <mesh
           position={[0, 0.048, 0]}
           material={materials.brushedBaseMat}
-          castShadow
-          receiveShadow
+          frustumCulled={false}
         >
           <cylinderGeometry
             args={[TRASHCAN_BOTTOM_RADIUS + 0.01, TRASHCAN_BOTTOM_RADIUS - 0.01, 0.055, 40]}
@@ -451,9 +463,8 @@ export const SilverWireTrashcan = React.memo(
             position={[spec.idleX, 0.078 + spec.radius * 0.80 + spec.idleLiftY, spec.idleZ]}
             rotation={spec.baseRot}
             geometry={paperGeoms[idx]}
-            material={materials.paperMats[idx]}
-            castShadow
-            receiveShadow
+            material={materials.sharedPaperMat}
+            frustumCulled={false}
           />
         ))}
 
@@ -461,8 +472,7 @@ export const SilverWireTrashcan = React.memo(
         <mesh
           position={[0, TRASHCAN_HEIGHT * 0.5 + 0.01, 0]}
           material={materials.wireMeshMat}
-          castShadow
-          receiveShadow
+          frustumCulled={false}
         >
           <cylinderGeometry
             args={[
@@ -481,6 +491,7 @@ export const SilverWireTrashcan = React.memo(
           position={[0, TRASHCAN_HEIGHT * 0.52, 0]}
           rotation={[Math.PI / 2, 0, 0]}
           material={materials.chromeRimMat}
+          frustumCulled={false}
         >
           <torusGeometry args={[midHoopRadius, 0.015, 10, 44]} />
         </mesh>
@@ -492,7 +503,7 @@ export const SilverWireTrashcan = React.memo(
               position={[strutSpec.midR, strutSpec.midY, 0]}
               rotation={[0, 0, -strutSpec.tilt]}
               material={materials.chromeRimMat}
-              castShadow
+              frustumCulled={false}
             >
               <cylinderGeometry args={[0.015, 0.015, strutSpec.len, 8]} />
             </mesh>
@@ -504,7 +515,7 @@ export const SilverWireTrashcan = React.memo(
           position={[0, TRASHCAN_HEIGHT - 0.03, 0]}
           rotation={[Math.PI / 2, 0, 0]}
           material={materials.chromeRimMat}
-          castShadow
+          frustumCulled={false}
         >
           <torusGeometry args={[TRASHCAN_TOP_RADIUS, 0.048, 16, 48]} />
         </mesh>

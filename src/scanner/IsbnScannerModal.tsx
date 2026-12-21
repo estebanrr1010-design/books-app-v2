@@ -782,6 +782,11 @@ function AddBookModalInner({
                 key={`${item.isbn}-${idx}`}
                 onClick={() => {
                   audioManager.playButtonHum();
+                  if (item.isbn && (!item.pageCount || !item.customHeight || !item.blurb)) {
+                    setQueryInput(item.isbn);
+                    void performIsbnLookup(item.isbn);
+                    return;
+                  }
                   setResolvedBook(item);
                   setCustomTitle(item.title);
                   setCustomAuthor(item.author);

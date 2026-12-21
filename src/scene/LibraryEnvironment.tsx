@@ -93,7 +93,8 @@ export function SceneThemeController({
     }
     if (prevActivityKeyRef.current !== shadowActivityKey) {
       prevActivityKeyRef.current = shadowActivityKey;
-      shadowWarmFramesRef.current = 65;
+      // Avoid 65 consecutive shadow-map renders during fast trashcan delete runs!
+      shadowWarmFramesRef.current = shadowActivityKey?.includes(':DEL1:') ? 2 : 24;
     }
 
     const target = theme === 'light' ? 1.0 : 0.0;
@@ -150,7 +151,8 @@ export function CameraController({
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   controlsRef: React.RefObject<any>;
 }) {
-  const dummy = useMemo(() => new THREE.Object3D(), []);
+  // Must be a Camera instance (isCamera === true) so .lookAt() aims -Z at target instead of +Z (180° backwards)!
+  const dummy = useMemo(() => new THREE.PerspectiveCamera(), []);
   const dummyRef = useRef(dummy);
   const wasSelected = useRef(false);
   const wasDeleting = useRef(false);
@@ -351,7 +353,6 @@ export function CameraController({
 
       if (controlsRef.current) {
         controlsRef.current.target.lerp(SCRATCH_VEC_A, dt * 5.0);
-        controlsRef.current.update();
       }
     } else if (wasSelected.current) {
       camera.position.x = THREE.MathUtils.lerp(camera.position.x, targetNeutralX, dt * 3.8);
@@ -457,6 +458,41 @@ export function CameraController({
   return null;
 }
 
+const GAUSS_PASS_VERTEX_SHADER = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
+
+const GAUSS_HORIZ_FRAGMENT_SHADER = /* glsl */ `
+  uniform sampler2D uInputTex;
+  uniform float uStepX;
+  varying vec2 vUv;
+
+  vec3 softCompressHDR(vec3 c) {
+    float peak = max(c.r, max(c.g, c.b));
+    return c / (1.0 + max(0.0, peak - 1.05) * 0.65);
+  }
+
+  void main() {
+    vec3 acc = softCompressHDR(texture2D(uInputTex, vUv).rgb) * 1.0;
+    float wSum = 1.0;
+
+    for (int i = 1; i <= 8; i++) {
+      float fi = float(i);
+      float off = (fi * 1.9 - 0.45) * uStepX;
+      float w = exp(-(fi * fi) / 14.5) * 2.0;
+      acc += softCompressHDR(texture2D(uInputTex, vec2(clamp(vUv.x + off, 0.002, 0.998), vUv.y)).rgb) * w;
+      acc += softCompressHDR(texture2D(uInputTex, vec2(clamp(vUv.x - off, 0.002, 0.998), vUv.y)).rgb) * w;
+      wSum += w * 2.0;
+    }
+
+    gl_FragColor = vec4(acc / wSum, 1.0);
+  }
+`;
+
 const BOKEH_BLUR_VERTEX_SHADER = /* glsl */ `
   void main() {
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
@@ -466,7 +502,7 @@ const BOKEH_BLUR_VERTEX_SHADER = /* glsl */ `
 const BOKEH_BLUR_FRAGMENT_SHADER = /* glsl */ `
   uniform sampler2D uSceneTex;
   uniform vec2 uDrawingSize;
-  uniform vec2 uTexelStep;
+  uniform float uStepY;
   uniform vec3 uTintColor;
   uniform float uDimStrength;
   uniform float uOpacity;
@@ -474,27 +510,29 @@ const BOKEH_BLUR_FRAGMENT_SHADER = /* glsl */ `
   void main() {
     vec2 uv = gl_FragCoord.xy / max(uDrawingSize, vec2(1.0));
 
-    // 13-tap overlapping Golden-Angle kernel with deep mipmap pre-filtering (zero pinpoint dots even on bright shelf lights!)
-    vec3 acc = texture2D(uSceneTex, uv, 2.55).rgb * 0.18;
-    float weightSum = 0.18;
+    // Smooth 17-tap vertical bilinear Gaussian pass (31x31 effective 2D Gaussian at LOD 0.0 — zero mipmap blockiness!)
+    vec3 acc = texture2D(uSceneTex, uv).rgb * 1.0;
+    float wSum = 1.0;
 
-    for (int i = 1; i <= 12; i++) {
+    for (int i = 1; i <= 8; i++) {
       float fi = float(i);
-      float r = sqrt(fi / 12.0) * 2.30;
-      float theta = fi * 2.39996323;
-      vec2 offset = vec2(cos(theta), sin(theta)) * r * uTexelStep;
-      float w = 1.0 - (fi / 15.0);
-      acc += texture2D(uSceneTex, clamp(uv + offset, 0.004, 0.996), 2.55).rgb * w;
-      weightSum += w;
+      float off = (fi * 1.9 - 0.45) * uStepY;
+      float w = exp(-(fi * fi) / 14.5) * 2.0;
+      acc += texture2D(uSceneTex, vec2(uv.x, clamp(uv.y + off, 0.002, 0.998))).rgb * w;
+      acc += texture2D(uSceneTex, vec2(uv.x, clamp(uv.y - off, 0.002, 0.998))).rgb * w;
+      wSum += w * 2.0;
     }
 
-    vec3 blurred = acc / weightSum;
+    vec3 blurred = acc / wSum;
     vec3 tinted = mix(blurred, uTintColor, uDimStrength);
     gl_FragColor = vec4(tinted, uOpacity);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
 `;
+
+const CURTAIN_TINT_SCRATCH = new THREE.Color();
+const CURTAIN_DRAW_SIZE = new THREE.Vector2();
 
 export const DarkFocusCurtain = React.memo(function DarkFocusCurtain({
   active,
@@ -510,18 +548,55 @@ export const DarkFocusCurtain = React.memo(function DarkFocusCurtain({
   const meshRef = useRef<THREE.Mesh>(null!);
   const bokehTexture = useMemo(() => getSharedBokehTexture(), []);
 
-  // Low-res 1/4-scale HDR render target for real-time optical background blur (cached once camera settles!)
-  const blurRT = useMemo(
-    () =>
-      new THREE.WebGLRenderTarget(256, 160, {
-        type: THREE.HalfFloatType,
-        minFilter: THREE.LinearMipmapLinearFilter,
-        magFilter: THREE.LinearFilter,
-        generateMipmaps: true,
-        depthBuffer: true
-      }),
-    []
-  );
+  // Crisp LOD-0 separable Gaussian HDR render targets (zero mipmap Mach bands, zero pixelation!)
+  const horizPipeline = useMemo(() => {
+    const rtOpts: THREE.RenderTargetOptions = {
+      type: THREE.HalfFloatType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      generateMipmaps: false,
+      depthBuffer: true
+    };
+    const sceneRT = new THREE.WebGLRenderTarget(360, 640, rtOpts);
+    const horizRT = new THREE.WebGLRenderTarget(360, 640, {
+      ...rtOpts,
+      depthBuffer: false
+    });
+
+    const hMat = new THREE.ShaderMaterial({
+      vertexShader: GAUSS_PASS_VERTEX_SHADER,
+      fragmentShader: GAUSS_HORIZ_FRAGMENT_SHADER,
+      uniforms: {
+        uInputTex: { value: sceneRT.texture },
+        uStepX: { value: 1 / 360 }
+      },
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false
+    });
+
+    const qGeom = new THREE.PlaneGeometry(2, 2);
+    const pScene = new THREE.Scene();
+    pScene.add(new THREE.Mesh(qGeom, hMat));
+    const pCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+    return {
+      blurSceneRT: sceneRT,
+      blurHorizRT: horizRT,
+      horizPassScene: pScene,
+      horizPassCam: pCam,
+      horizBlurMat: hMat,
+      horizQuadGeom: qGeom,
+      dispose: () => {
+        sceneRT.dispose();
+        horizRT.dispose();
+        hMat.dispose();
+        qGeom.dispose();
+      }
+    };
+  }, []);
+
+  const horizPipelineRef = useRef(horizPipeline);
 
   const blurShaderMat = useMemo(
     () =>
@@ -529,9 +604,9 @@ export const DarkFocusCurtain = React.memo(function DarkFocusCurtain({
         vertexShader: BOKEH_BLUR_VERTEX_SHADER,
         fragmentShader: BOKEH_BLUR_FRAGMENT_SHADER,
         uniforms: {
-          uSceneTex: { value: blurRT.texture },
+          uSceneTex: { value: horizPipeline.blurHorizRT.texture },
           uDrawingSize: { value: new THREE.Vector2(1024, 768) },
-          uTexelStep: { value: new THREE.Vector2(1 / 256, 1 / 160) },
+          uStepY: { value: 1 / 640 },
           uTintColor: { value: DARK_CURTAIN.clone() },
           uDimStrength: { value: 0.28 },
           uOpacity: { value: 0.0 }
@@ -541,7 +616,7 @@ export const DarkFocusCurtain = React.memo(function DarkFocusCurtain({
         depthTest: true,
         toneMapped: true
       }),
-    [blurRT]
+    [horizPipeline]
   );
 
   const legacyBasicMat = useMemo(
@@ -556,19 +631,17 @@ export const DarkFocusCurtain = React.memo(function DarkFocusCurtain({
   );
 
   useEffect(() => {
+    horizPipelineRef.current = horizPipeline;
     return () => {
-      blurRT.dispose();
+      horizPipeline.dispose();
       blurShaderMat.dispose();
       legacyBasicMat.dispose();
     };
-  }, [blurRT, blurShaderMat, legacyBasicMat]);
+  }, [horizPipeline, blurShaderMat, legacyBasicMat]);
 
   const opacityRef = useRef(0);
-  const drawSizeVec = useMemo(() => new THREE.Vector2(), []);
-  const tintScratch = useMemo(() => new THREE.Color(), []);
   const lastCapturedCamPos = useRef(new THREE.Vector3(999, 999, 999));
   const lastCapturedTheme = useRef(-1);
-  const frameSkipRef = useRef(0);
 
   useFrame((state, delta) => {
     if (!meshRef.current) return;
@@ -577,8 +650,8 @@ export const DarkFocusCurtain = React.memo(function DarkFocusCurtain({
 
     if (!softDim) {
       const mat = meshRef.current.material as THREE.MeshBasicMaterial;
-      tintScratch.lerpColors(DARK_CURTAIN, LIGHT_CURTAIN, tp);
-      mat.color.copy(tintScratch);
+      CURTAIN_TINT_SCRATCH.lerpColors(DARK_CURTAIN, LIGHT_CURTAIN, tp);
+      mat.color.copy(CURTAIN_TINT_SCRATCH);
       const targetOpacity = active ? 0.94 : 0.0;
       const fadeSpeed = !active && fastDismiss ? 18.0 : 5.5;
       mat.opacity = THREE.MathUtils.lerp(mat.opacity, targetOpacity, dt * fadeSpeed);
@@ -597,50 +670,73 @@ export const DarkFocusCurtain = React.memo(function DarkFocusCurtain({
       return;
     }
 
-    // Check whether background snapshot needs refreshing (only while camera or theme is moving!)
-    const camMoved = state.camera.position.distanceToSquared(lastCapturedCamPos.current) > 0.00025;
-    const themeMoved = Math.abs(tp - lastCapturedTheme.current) > 0.004;
-    frameSkipRef.current = (frameSkipRef.current + 1) % 2;
+    state.gl.getDrawingBufferSize(CURTAIN_DRAW_SIZE);
+    const pipe = horizPipelineRef.current;
 
-    if ((camMoved && frameSkipRef.current === 0) || themeMoved || lastCapturedTheme.current < 0) {
-      const targetW = THREE.MathUtils.clamp(Math.round(state.size.width * 0.24), 144, 360);
-      const targetH = THREE.MathUtils.clamp(Math.round(state.size.height * 0.24), 120, 260);
-      if (Math.abs(blurRT.width - targetW) > 8 || Math.abs(blurRT.height - targetH) > 8) {
-        blurRT.setSize(targetW, targetH);
-      }
+    // Refresh background snapshot ONLY while actively entering/holding Spotlight (never during fastDismiss!)
+    // and in 1:1 60fps lockstep while camera glides, then lock completely rock-steady (zero jitter!)
+    if (active && !fastDismiss) {
+      const camMoved =
+        state.camera.position.distanceToSquared(lastCapturedCamPos.current) > 0.000025;
+      const themeMoved = Math.abs(tp - lastCapturedTheme.current) > 0.004;
 
-      // Hide curtain & selected foreground book so ONLY the background room/bookshelf blurs
-      const hiddenSelected: THREE.Object3D[] = [];
-      state.scene.traverse((obj) => {
-        if (obj.userData?.isSelectedBook && obj.visible) {
-          obj.visible = false;
-          hiddenSelected.push(obj);
+      if (camMoved || themeMoved || lastCapturedTheme.current < 0) {
+        const minEdge = Math.max(1, Math.min(CURTAIN_DRAW_SIZE.x, CURTAIN_DRAW_SIZE.y));
+        const rtScale = THREE.MathUtils.clamp(350 / minEdge, 0.25, 0.55);
+        const targetW = THREE.MathUtils.clamp(Math.round(CURTAIN_DRAW_SIZE.x * rtScale), 260, 680);
+        const targetH = THREE.MathUtils.clamp(Math.round(CURTAIN_DRAW_SIZE.y * rtScale), 260, 760);
+        if (
+          Math.abs(pipe.blurSceneRT.width - targetW) > 8 ||
+          Math.abs(pipe.blurSceneRT.height - targetH) > 8
+        ) {
+          pipe.blurSceneRT.setSize(targetW, targetH);
+          pipe.blurHorizRT.setSize(targetW, targetH);
         }
-      });
-      meshRef.current.visible = false;
 
-      const prevRT = state.gl.getRenderTarget();
-      const prevAutoClear = state.gl.autoClear;
-      state.gl.setRenderTarget(blurRT);
-      state.gl.autoClear = true;
-      state.gl.clear();
-      state.gl.render(state.scene, state.camera);
-      state.gl.setRenderTarget(prevRT);
-      state.gl.autoClear = prevAutoClear;
+        // Hide curtain, selected foreground book, and falling snowflakes so snowflakes NEVER bloat in the blur!
+        const hiddenForBlur: THREE.Object3D[] = [];
+        state.scene.traverse((obj) => {
+          if (
+            (obj.userData?.isSelectedBook || obj.userData?.isFallingSnow) &&
+            obj.visible
+          ) {
+            obj.visible = false;
+            hiddenForBlur.push(obj);
+          }
+        });
+        meshRef.current.visible = false;
 
-      for (let i = 0; i < hiddenSelected.length; i++) {
-        hiddenSelected[i].visible = true;
+        const prevRT = state.gl.getRenderTarget();
+        const prevAutoClear = state.gl.autoClear;
+        state.gl.autoClear = true;
+
+        // Pass 1: Render crisp background bookshelf into blurSceneRT
+        state.gl.setRenderTarget(pipe.blurSceneRT);
+        state.gl.clear();
+        state.gl.render(state.scene, state.camera);
+
+        // Pass 2: Smooth 17-tap Horizontal Gaussian blur into blurHorizRT
+        pipe.horizBlurMat.uniforms.uStepX.value = 1 / pipe.blurSceneRT.width;
+        state.gl.setRenderTarget(pipe.blurHorizRT);
+        state.gl.clear();
+        state.gl.render(pipe.horizPassScene, pipe.horizPassCam);
+
+        state.gl.setRenderTarget(prevRT);
+        state.gl.autoClear = prevAutoClear;
+
+        for (let i = 0; i < hiddenForBlur.length; i++) {
+          hiddenForBlur[i].visible = true;
+        }
+
+        lastCapturedCamPos.current.copy(state.camera.position);
+        lastCapturedTheme.current = tp;
       }
-
-      lastCapturedCamPos.current.copy(state.camera.position);
-      lastCapturedTheme.current = tp;
     }
 
-    state.gl.getDrawingBufferSize(drawSizeVec);
-    shaderMat.uniforms.uDrawingSize.value.copy(drawSizeVec);
-    shaderMat.uniforms.uTexelStep.value.set(1 / blurRT.width, 1 / blurRT.height);
-    tintScratch.lerpColors(DARK_CURTAIN, LIGHT_CURTAIN, tp);
-    shaderMat.uniforms.uTintColor.value.copy(tintScratch);
+    shaderMat.uniforms.uDrawingSize.value.copy(CURTAIN_DRAW_SIZE);
+    shaderMat.uniforms.uStepY.value = 1 / pipe.blurHorizRT.height;
+    CURTAIN_TINT_SCRATCH.lerpColors(DARK_CURTAIN, LIGHT_CURTAIN, tp);
+    shaderMat.uniforms.uTintColor.value.copy(CURTAIN_TINT_SCRATCH);
     shaderMat.uniforms.uDimStrength.value = THREE.MathUtils.lerp(0.30, 0.16, tp);
     shaderMat.uniforms.uOpacity.value = opacityRef.current;
     meshRef.current.visible = true;

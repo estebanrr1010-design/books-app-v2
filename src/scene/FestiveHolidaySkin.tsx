@@ -667,18 +667,14 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
     for (let i = 0; i < count; i++) {
       let x = (rand() - 0.5) * 18.5;
       const y = yMin + rand() * (yMax - yMin);
-      let z = -0.4 + rand() * 2.45;
+      let z = -0.35 + rand() * 2.15;
 
       if (i >= 185) {
-        // Study room & reading-table background snow (z = 7.0..23.6), keeping open-book pages clear!
-        z = 7.0 + rand() * 16.6;
+        // Study room & reading-table background snow (z = 12.4..23.6), strictly behind main shelf camera (z ~ 9.94)
+        // so zero snowflakes ever float inches in front of the shelf/spotlight camera lens!
+        z = 12.4 + rand() * 11.2;
         if (z > 13.4 && z < 19.2 && Math.abs(x) < 2.3) {
           x = (x >= 0 ? 1 : -1) * (2.3 + rand() * 6.0);
-        }
-      } else if (i % 5 === 0) {
-        z = 2.4 + rand() * 4.2;
-        if (Math.abs(x) < 1.8) {
-          x = (x >= 0 ? 1 : -1) * (1.8 + rand() * 5.0);
         }
       }
 
@@ -767,10 +763,10 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
     const fallingSnowMat = new THREE.PointsMaterial({
       map: snowflakeTex,
       color: '#fff9ef',
-      size: 0.17,
+      size: 0.125,
       sizeAttenuation: true,
       transparent: true,
-      opacity: 0.84,
+      opacity: 0.82,
       depthWrite: false
     });
 
@@ -1013,6 +1009,7 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
 
       {/* Gentle Falling 3D Snowflakes */}
       <points
+        userData={{ isFallingSnow: true }}
         geometry={snowParticles.geom}
         material={skinAssets.fallingSnowMat}
         frustumCulled={false}
