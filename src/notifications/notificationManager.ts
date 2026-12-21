@@ -11,6 +11,7 @@ const CELEBRATED_MILESTONES_KEY = 'books_celebrated_milestones_v1';
 
 export interface NotificationPrefs {
   timerAlarmEnabled: boolean;
+  liveActivityEnabled: boolean;
   streakReminderEnabled: boolean;
   skipIfReadToday: boolean;
   reminderTime: string; // "HH:MM" 24h format, e.g. "20:30"
@@ -20,6 +21,7 @@ export interface NotificationPrefs {
 
 export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
   timerAlarmEnabled: true,
+  liveActivityEnabled: true,
   streakReminderEnabled: false,
   skipIfReadToday: true,
   reminderTime: '20:30',
@@ -131,6 +133,10 @@ export function loadNotificationPrefs(): NotificationPrefs {
         typeof parsed.timerAlarmEnabled === 'boolean'
           ? parsed.timerAlarmEnabled
           : DEFAULT_NOTIFICATION_PREFS.timerAlarmEnabled,
+      liveActivityEnabled:
+        typeof parsed.liveActivityEnabled === 'boolean'
+          ? parsed.liveActivityEnabled
+          : DEFAULT_NOTIFICATION_PREFS.liveActivityEnabled,
       streakReminderEnabled:
         typeof parsed.streakReminderEnabled === 'boolean'
           ? parsed.streakReminderEnabled

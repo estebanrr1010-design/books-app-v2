@@ -1,6 +1,8 @@
-// Shelf Smart Push Cloudflare Worker (RFC 8292 VAPID ES256 + RFC 8291 aes128gcm Web Push)
+// Shelf Smart Push Cloudflare Worker (RFC 8292 VAPID ES256 + RFC 8291 aes128gcm Web Push + SQLite Durable Object Exact-Millisecond Timer Alarms)
 // Live URL: https://shelf-smart-push.estebanrr1010-shelf.workers.dev
 // Note: VAPID_PRIVATE_JWK is stored exclusively in Cloudflare secret_text binding (never in source control).
+
+import { DurableObject } from 'cloudflare:workers';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -235,6 +237,80 @@ async function removeDeviceFromIndex(env, kvKey) {
   }
 }
 
+export class ReadingTimerAlarmDO extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    ctx.blockConcurrencyWhile(async () => {
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS active_timer (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          timer_id TEXT NOT NULL,
+          due_at_ms INTEGER NOT NULL,
+          minutes INTEGER NOT NULL,
+          book_title TEXT NOT NULL,
+          subscription_json TEXT NOT NULL
+        )
+      `);
+    });
+  }
+
+  async scheduleTimer(spec) {
+    this.ctx.storage.sql.exec(
+      `INSERT INTO active_timer (id, timer_id, due_at_ms, minutes, book_title, subscription_json)
+       VALUES (1, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         timer_id = excluded.timer_id,
+         due_at_ms = excluded.due_at_ms,
+         minutes = excluded.minutes,
+         book_title = excluded.book_title,
+         subscription_json = excluded.subscription_json`,
+      spec.timerId,
+      spec.dueAtMs,
+      spec.minutes,
+      spec.bookTitle,
+      JSON.stringify(spec.subscription)
+    );
+    await this.ctx.storage.setAlarm(spec.dueAtMs);
+    return { ok: true, timerId: spec.timerId, dueAtMs: spec.dueAtMs };
+  }
+
+  async cancelTimer() {
+    this.ctx.storage.sql.exec('DELETE FROM active_timer WHERE id = 1');
+    await this.ctx.storage.deleteAlarm();
+    return { ok: true };
+  }
+
+  async alarm() {
+    const rows = this.ctx.storage.sql
+      .exec(
+        'SELECT timer_id, minutes, book_title, subscription_json FROM active_timer WHERE id = 1'
+      )
+      .toArray();
+    if (rows.length === 0) return;
+    const row = rows[0];
+    this.ctx.storage.sql.exec('DELETE FROM active_timer WHERE id = 1');
+
+    const subscription = JSON.parse(row.subscription_json);
+    const res = await sendEncryptedWebPush(
+      subscription,
+      {
+        title: '⏱️ Reading Timer Complete',
+        body: `${row.minutes}m session finished for "${row.book_title}". Tap to save or add +5m / +10m.`,
+        tag: `shelf-timer-${row.timer_id}`,
+        url: './'
+      },
+      this.env
+    );
+    console.log(
+      JSON.stringify({
+        event: 'do_timer_alarm_fired',
+        timerId: row.timer_id,
+        pushStatus: res.status
+      })
+    );
+  }
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method === 'OPTIONS') {
@@ -366,12 +442,13 @@ export default {
       return jsonResp({ ok: pushRes.ok, status: pushRes.status });
     }
 
-    // Schedule or cancel background Reading Table Timer 00:00 push alarm (fires even if iPhone is locked/closed!)
+    // Exact-millisecond Durable Object Reading Table Timer 00:00 push alarm (fires right on time on both iOS & Android!)
     if (request.method === 'POST' && url.pathname === '/api/timer-schedule') {
       const body = await request.json().catch(() => null);
       if (
         !body ||
         typeof body.deviceId !== 'string' ||
+        body.deviceId.length < 8 ||
         typeof body.deviceSecret !== 'string' ||
         typeof body.dueAtMs !== 'number'
       ) {
@@ -391,6 +468,22 @@ export default {
         return jsonResp({ ok: false, error: 'No push subscription on device' }, 400);
       }
 
+      if (!existing) {
+        await env.SHELF_PUSH_KV.put(
+          kvKey,
+          JSON.stringify({
+            deviceId: body.deviceId,
+            deviceSecret: body.deviceSecret,
+            subscription,
+            enabled: false,
+            reminderTime: '20:30',
+            timeZone: 'UTC',
+            updatedAt: Date.now()
+          }),
+          { expirationTtl: 60 * 60 * 24 * 120 }
+        );
+      }
+
       const timerId = String(body.timerId || Date.now());
       const bookTitle =
         typeof body.bookTitle === 'string' && body.bookTitle.trim()
@@ -398,55 +491,15 @@ export default {
           : 'your book';
       const minutes = Math.max(1, Math.round(Number(body.minutes) || 25));
 
-      const record = existing || {
-        deviceId: body.deviceId,
-        deviceSecret: body.deviceSecret,
-        subscription,
-        enabled: false,
-        reminderTime: '20:30',
-        timeZone: 'UTC',
-        updatedAt: Date.now()
-      };
-      record.subscription = subscription;
-      record.pendingTimer = {
+      const stub = env.TIMER_ALARM_DO.getByName(body.deviceId);
+      const scheduled = await stub.scheduleTimer({
         timerId,
         dueAtMs: body.dueAtMs,
+        minutes,
         bookTitle,
-        minutes
-      };
-      record.updatedAt = Date.now();
-
-      await env.SHELF_PUSH_KV.put(kvKey, JSON.stringify(record), {
-        expirationTtl: 60 * 60 * 24 * 120
+        subscription
       });
-      await addDeviceToIndex(env, kvKey);
-
-      const remainMs = body.dueAtMs - Date.now();
-      if (remainMs <= 25000) {
-        ctx.waitUntil(
-          (async () => {
-            if (remainMs > 0) await sleepMs(remainMs);
-            const fresh = await env.SHELF_PUSH_KV.get(kvKey, 'json');
-            if (!fresh?.pendingTimer || fresh.pendingTimer.timerId !== timerId) return;
-            fresh.pendingTimer = null;
-            await env.SHELF_PUSH_KV.put(kvKey, JSON.stringify(fresh), {
-              expirationTtl: 60 * 60 * 24 * 120
-            });
-            await sendEncryptedWebPush(
-              fresh.subscription,
-              {
-                title: '⏱️ Reading Timer Complete',
-                body: `${minutes}m session finished for "${bookTitle}". Tap to save or add +5m / +10m.`,
-                tag: `shelf-timer-${timerId}`,
-                url: './'
-              },
-              env
-            );
-          })()
-        );
-      }
-
-      return jsonResp({ ok: true, timerId });
+      return jsonResp(scheduled);
     }
 
     if (request.method === 'POST' && url.pathname === '/api/timer-cancel') {
@@ -456,12 +509,11 @@ export default {
       }
       const kvKey = `sub:${body.deviceId}`;
       const existing = await env.SHELF_PUSH_KV.get(kvKey, 'json');
-      if (existing && existing.deviceSecret === body.deviceSecret && existing.pendingTimer) {
-        existing.pendingTimer = null;
-        await env.SHELF_PUSH_KV.put(kvKey, JSON.stringify(existing), {
-          expirationTtl: 60 * 60 * 24 * 120
-        });
+      if (existing && existing.deviceSecret && existing.deviceSecret !== body.deviceSecret) {
+        return jsonResp({ ok: false, error: 'Device secret mismatch' }, 403);
       }
+      const stub = env.TIMER_ALARM_DO.getByName(body.deviceId);
+      await stub.cancelTimer();
       return jsonResp({ ok: true });
     }
 

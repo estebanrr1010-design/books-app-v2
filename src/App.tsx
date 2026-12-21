@@ -21,6 +21,7 @@ import {
   backfillMissingBookDimensions,
   computeAdaptiveShelfFraming,
   getBookDimensions,
+  getInstantCoverSrc,
   extractRichCoverColor,
   cacheBookCoverLocally,
   prewarmBookCovers
@@ -77,6 +78,12 @@ import {
   triggerTestSmartPush,
   type NotificationPrefs
 } from './notifications/notificationManager';
+import {
+  clearPersistedReadingSession,
+  liveReadingActivity,
+  loadPersistedReadingSession,
+  savePersistedReadingSession
+} from './notifications/liveReadingActivity';
 
 function toLocalDateKey(ts: number): string {
   const d = new Date(ts);
@@ -99,7 +106,7 @@ function formatChronometerDigits(totalSec: number): string {
   return `${mm}:${ss}`;
 }
 
-const APP_BUILD_VERSION = 'v2.8.4';
+const APP_BUILD_VERSION = 'v2.9.0';
 
 function detectIsIOSDevice(): boolean {
   if (typeof window === 'undefined') return false;
@@ -426,10 +433,11 @@ function MainShelfApp() {
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
   const [isChronoRunning, setIsChronoRunning] = useState<boolean>(false);
   const [timerAlarmTriggered, setTimerAlarmTriggered] = useState<boolean>(false);
+  const [isTableMinimized, setIsTableMinimized] = useState<boolean>(false);
   const tableSessionCounterRef = useRef(1);
   const lastChronoWallMsRef = useRef<number>(0);
   const elapsedSecondsRef = useRef<number>(0);
-  const isTableActive = tableStage !== 'idle';
+  const isTableActive = tableStage !== 'idle' && !isTableMinimized;
 
   useEffect(() => {
     elapsedSecondsRef.current = elapsedSeconds;
@@ -543,6 +551,143 @@ function MainShelfApp() {
     setPushStatusMsg(res.message);
   }, [isPushBusy, activeReadingBookTitle]);
 
+  // Restore any active background Timer or Stopwatch session if the app was closed or reloaded!
+  const hasRestoredReadingSessionRef = useRef(false);
+  useEffect(() => {
+    if (hasRestoredReadingSessionRef.current) return;
+    hasRestoredReadingSessionRef.current = true;
+
+    const restored = loadPersistedReadingSession();
+    if (!restored) return;
+
+    void db.books.get(restored.session.bookId).then((targetBook) => {
+      if (!targetBook || targetBook.id === undefined) {
+        clearPersistedReadingSession();
+        return;
+      }
+
+      if (typeof targetBook.shelfCollectionId === 'number' && targetBook.shelfCollectionId > 0) {
+        setStoredShelfId(targetBook.shelfCollectionId);
+        try {
+          localStorage.setItem('books_active_shelf_id', String(targetBook.shelfCollectionId));
+        } catch {
+          // ignore
+        }
+      }
+
+      const dim = getBookDimensions(targetBook);
+      const shelfWorldPos: [number, number, number] = [
+        0,
+        -1.25 + SHELF_THICKNESS / 2 + dim.height / 2,
+        0
+      ];
+      const q = new THREE.Quaternion();
+
+      tableSessionCounterRef.current += 1;
+      setTableSession({
+        sessionId: tableSessionCounterRef.current,
+        book: targetBook,
+        shelfPos: shelfWorldPos,
+        shelfLeanZ: 0,
+        startPos: shelfWorldPos,
+        startQuat: [q.x, q.y, q.z, q.w],
+        startScale: 1.0
+      });
+
+      const mode = restored.session.chronoMode;
+      const goalSec = Math.max(60, restored.session.timerGoalSeconds || 25 * 60);
+      setChronoMode(mode);
+      setTimerGoalSeconds(goalSec);
+      setIsPickingTimerDuration(false);
+
+      if (mode === 'timer' && restored.computedElapsedSeconds >= goalSec) {
+        elapsedSecondsRef.current = goalSec;
+        setElapsedSeconds(goalSec);
+        setIsChronoRunning(false);
+        setTimerAlarmTriggered(true);
+        setIsTableMinimized(false);
+        setActiveTab('shelf');
+        setTableStage('confirm-stop');
+      } else {
+        elapsedSecondsRef.current = restored.computedElapsedSeconds;
+        setElapsedSeconds(restored.computedElapsedSeconds);
+        setIsChronoRunning(restored.session.isRunning);
+        setTimerAlarmTriggered(false);
+        setIsTableMinimized(Boolean(restored.session.isMinimized));
+        setTableStage('reading-active');
+      }
+    });
+  }, []);
+
+  // Persist active Timer / Stopwatch session with wall-clock timestamp (zero 200ms thrashing!)
+  useEffect(() => {
+    const isSessionStarted =
+      tableSession?.book.id !== undefined &&
+      ((tableStage === 'reading-active' && !(chronoMode === 'timer' && isPickingTimerDuration)) ||
+        tableStage === 'confirm-stop');
+
+    if (!isSessionStarted || tableSession?.book.id === undefined) {
+      if (tableStage === 'idle' || tableStage === 'flying-to-shelf') {
+        clearPersistedReadingSession();
+      }
+      return;
+    }
+
+    const runningNow = isChronoRunning && tableStage === 'reading-active';
+    savePersistedReadingSession({
+      bookId: tableSession.book.id,
+      chronoMode,
+      timerGoalSeconds,
+      isRunning: runningNow,
+      accumulatedSeconds: elapsedSecondsRef.current,
+      lastStartedWallMs: runningNow ? Date.now() : null,
+      isMinimized: isTableMinimized,
+      updatedAtMs: Date.now()
+    });
+  }, [
+    tableStage,
+    tableSession?.book.id,
+    chronoMode,
+    timerGoalSeconds,
+    isChronoRunning,
+    isPickingTimerDuration,
+    isTableMinimized
+  ]);
+
+  // Sync iOS Lock Screen / Dynamic Island & Android Material You + Ongoing Live Progress Card
+  useEffect(() => {
+    const isLiveEligible =
+      tableSession !== null &&
+      tableStage === 'reading-active' &&
+      !(chronoMode === 'timer' && isPickingTimerDuration);
+
+    if (!isLiveEligible) {
+      liveReadingActivity.stop();
+      return;
+    }
+
+    liveReadingActivity.sync({
+      enabled: notifPrefs.liveActivityEnabled !== false,
+      book: tableSession.book,
+      mode: chronoMode,
+      isRunning: isChronoRunning,
+      elapsedSeconds,
+      timerGoalSeconds,
+      onRemoteToggleRun: (shouldRun) => {
+        setIsChronoRunning(shouldRun);
+      }
+    });
+  }, [
+    tableSession,
+    tableStage,
+    chronoMode,
+    isPickingTimerDuration,
+    notifPrefs.liveActivityEnabled,
+    isChronoRunning,
+    elapsedSeconds,
+    timerGoalSeconds
+  ]);
+
   // Arm / cancel server-side APNs push wakeup for Reading Table countdown timers
   // so locking the iPhone or closing the app still delivers the 00:00 alarm!
   useEffect(() => {
@@ -586,6 +731,8 @@ function MainShelfApp() {
         setElapsedSeconds(timerGoalSeconds);
         setIsChronoRunning(false);
         setTimerAlarmTriggered(true);
+        setIsTableMinimized(false);
+        setActiveTab('shelf');
         setTableStage('confirm-stop');
 
         if (notifPrefs.timerAlarmEnabled) {
@@ -825,7 +972,7 @@ function MainShelfApp() {
 
       if (resBase && resBase.ok) {
         if (typeof window !== 'undefined' && 'caches' in window) {
-          const shellCache = await window.caches.open('shelf-nav-shell-v8');
+          const shellCache = await window.caches.open('shelf-nav-shell-v9');
           await shellCache.put(baseDir, resBase.clone()).catch(() => {});
         }
         const htmlText = await resBase.text().catch(() => '');
@@ -1645,6 +1792,20 @@ function MainShelfApp() {
   const handleLaunchReadingTable = useCallback(
     (targetBook: SavedBook, fromSpotlight: boolean) => {
       if (targetBook.id === undefined || activeDeleteRun || isTableActive) return;
+
+      // If this exact book already has an active background session minimized, expand right back into it!
+      if (isTableMinimized && tableStage !== 'idle' && tableSession?.book.id === targetBook.id) {
+        audioManager.playButtonHum();
+        setActiveTab('shelf');
+        setSelectedId(null);
+        setIsFlipped(false);
+        setIsBookOpen(false);
+        setShowDetailsSheet(false);
+        setIsActionMenuOpen(false);
+        setIsTableMinimized(false);
+        return;
+      }
+
       const fallbackRow = THREE.MathUtils.clamp(targetBook.shelfRow ?? 0, 0, totalShelves - 1);
       const pos = bookShelfPositions.get(targetBook.id) ?? {
         x: 0,
@@ -1686,6 +1847,7 @@ function MainShelfApp() {
       elapsedSecondsRef.current = 0;
       setElapsedSeconds(0);
       setTimerAlarmTriggered(false);
+      setIsTableMinimized(false);
       setIsChronoRunning(false);
       setIsPickingTimerDuration(false);
 
@@ -1701,32 +1863,49 @@ function MainShelfApp() {
       });
       setTableStage('flying-to-table');
     },
-    [activeDeleteRun, isTableActive, totalShelves, bookShelfPositions]
+    [
+      activeDeleteRun,
+      isTableActive,
+      isTableMinimized,
+      tableStage,
+      tableSession?.book.id,
+      totalShelves,
+      bookShelfPositions
+    ]
   );
 
-  const handleChooseChronoMode = useCallback((mode: ChronometerMode) => {
-    setChronoMode(mode);
-    elapsedSecondsRef.current = 0;
-    setElapsedSeconds(0);
-    setTimerAlarmTriggered(false);
-    if (mode === 'timer') {
-      setIsPickingTimerDuration(true);
-      setIsChronoRunning(false);
-    } else {
-      setIsPickingTimerDuration(false);
-      setIsChronoRunning(true);
-    }
-    setTableStage('reading-active');
-  }, []);
+  const handleChooseChronoMode = useCallback(
+    (mode: ChronometerMode) => {
+      setChronoMode(mode);
+      elapsedSecondsRef.current = 0;
+      setElapsedSeconds(0);
+      setTimerAlarmTriggered(false);
+      setIsTableMinimized(false);
+      if (mode === 'timer') {
+        setIsPickingTimerDuration(true);
+        setIsChronoRunning(false);
+      } else {
+        liveReadingActivity.unlockFromUserGesture(notifPrefs.liveActivityEnabled !== false);
+        setIsPickingTimerDuration(false);
+        setIsChronoRunning(true);
+      }
+      setTableStage('reading-active');
+    },
+    [notifPrefs.liveActivityEnabled]
+  );
 
-  const handleExtendReadingTimer = useCallback((extraMinutes: number) => {
-    audioManager.playButtonHum();
-    setTimerGoalSeconds((prev) => prev + extraMinutes * 60);
-    setTimerAlarmTriggered(false);
-    setFloatingAlertBanner(null);
-    setTableStage('reading-active');
-    setIsChronoRunning(true);
-  }, []);
+  const handleExtendReadingTimer = useCallback(
+    (extraMinutes: number) => {
+      audioManager.playButtonHum();
+      liveReadingActivity.unlockFromUserGesture(notifPrefs.liveActivityEnabled !== false);
+      setTimerGoalSeconds((prev) => prev + extraMinutes * 60);
+      setTimerAlarmTriggered(false);
+      setFloatingAlertBanner(null);
+      setTableStage('reading-active');
+      setIsChronoRunning(true);
+    },
+    [notifPrefs.liveActivityEnabled]
+  );
 
   const recordSessionAndCheckMilestones = useCallback(
     async (newSession: BookReadingSession) => {
@@ -1770,7 +1949,10 @@ function MainShelfApp() {
     setIsChronoRunning(false);
     setIsPickingTimerDuration(false);
     setTimerAlarmTriggered(false);
+    setIsTableMinimized(false);
     setFloatingAlertBanner(null);
+    clearPersistedReadingSession();
+    liveReadingActivity.stop();
     audioManager.playPageTurn();
     audioManager.playDeepSoftWhoosh();
     setTableStage('flying-to-shelf');
@@ -2427,6 +2609,180 @@ function MainShelfApp() {
         </button>
       </div>
 
+      {/* IN-APP DYNAMIC-ISLAND FLOATING LIVE READING PILL (When reading timer/stopwatch runs in background!) */}
+      {isTableMinimized &&
+        (tableStage === 'reading-active' || tableStage === 'confirm-stop') &&
+        tableSession && (
+          <div
+            onClick={() => {
+              audioManager.playButtonHum();
+              setActiveTab('shelf');
+              setSelectedId(null);
+              setIsTableMinimized(false);
+            }}
+            onPointerDown={(e) => e.stopPropagation()}
+            style={{
+              position: 'fixed',
+              ...(activeTab === 'shelf'
+                ? { top: 'calc(env(safe-area-inset-top, 0px) + 62px)' }
+                : { bottom: isMobile ? mobileBottomInset(14) : 22 }),
+              left: '50%',
+              transform: 'translateX(-50%)',
+              zIndex: 145,
+              width: isMobile ? 'calc(100% - 28px)' : 326,
+              maxWidth: 344,
+              padding: '8px 11px 10px',
+              borderRadius: 18,
+              background: 'rgba(20, 17, 15, 0.92)',
+              backdropFilter: 'blur(28px) saturate(200%)',
+              WebkitBackdropFilter: 'blur(28px) saturate(200%)',
+              border: '1px solid rgba(223, 180, 106, 0.36)',
+              boxShadow:
+                '0 16px 38px rgba(0, 0, 0, 0.68), inset 0 1px 0 rgba(255, 248, 240, 0.16)',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 10,
+              cursor: 'pointer',
+              overflow: 'hidden',
+              color: '#faf5ec'
+            }}
+          >
+            {/* Mini Book Cover Badge */}
+            <div
+              style={{
+                width: 26,
+                height: 36,
+                borderRadius: 5,
+                overflow: 'hidden',
+                flexShrink: 0,
+                background:
+                  tableSession.book.extractedColor || tableSession.book.color || '#6e4f35',
+                border: '1px solid rgba(255, 248, 240, 0.22)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center'
+              }}
+            >
+              {(getInstantCoverSrc(tableSession.book) || tableSession.book.coverUrl) ? (
+                <img
+                  src={getInstantCoverSrc(tableSession.book) || tableSession.book.coverUrl}
+                  alt=""
+                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                />
+              ) : (
+                <span style={{ fontSize: 12 }}>📖</span>
+              )}
+            </div>
+
+            {/* Book Title & Live Status */}
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div
+                style={{
+                  fontSize: 12,
+                  fontWeight: 700,
+                  color: '#faf5ec',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis'
+                }}
+              >
+                {tableSession.book.title}
+              </div>
+              <div style={{ fontSize: 10.5, color: '#bfb5a8', marginTop: 1 }}>
+                {chronoMode === 'timer'
+                  ? isChronoRunning
+                    ? 'Timer running · Tap to open'
+                    : 'Timer paused · Tap to open'
+                  : isChronoRunning
+                  ? 'Stopwatch active · Tap to open'
+                  : 'Stopwatch paused · Tap to open'}
+              </div>
+            </div>
+
+            {/* Live Ticking Time Readout */}
+            <div
+              style={{
+                fontSize: 14,
+                fontWeight: 700,
+                fontVariantNumeric: 'tabular-nums',
+                color: '#f5ead8',
+                letterSpacing: '0.02em',
+                flexShrink: 0
+              }}
+            >
+              {formatChronometerDigits(displayChronoSeconds)}
+            </div>
+
+            {/* Quick Pause / Resume Button */}
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                audioManager.playButtonHum();
+                if (!isChronoRunning) {
+                  liveReadingActivity.unlockFromUserGesture(
+                    notifPrefs.liveActivityEnabled !== false
+                  );
+                }
+                setIsChronoRunning((r) => !r);
+              }}
+              title={isChronoRunning ? 'Pause' : 'Resume'}
+              style={{
+                width: 30,
+                height: 30,
+                borderRadius: '50%',
+                border: '1px solid rgba(255, 248, 240, 0.24)',
+                background: isChronoRunning ? 'rgba(255, 248, 240, 0.10)' : '#faf5ec',
+                color: isChronoRunning ? '#faf5ec' : '#181411',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                padding: 0,
+                flexShrink: 0
+              }}
+            >
+              {isChronoRunning ? (
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor">
+                  <rect x="6" y="5" width="4" height="14" rx="1.2" />
+                  <rect x="14" y="5" width="4" height="14" rx="1.2" />
+                </svg>
+              ) : (
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M8 5.5v13l11-6.5-11-6.5z" />
+                </svg>
+              )}
+            </button>
+
+            {/* Live Bottom Edge Progress Bar */}
+            <div
+              style={{
+                position: 'absolute',
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: 3,
+                background: 'rgba(255, 248, 240, 0.10)'
+              }}
+            >
+              <div
+                style={{
+                  height: '100%',
+                  width: `${
+                    chronoMode === 'timer'
+                      ? Math.round(timerRemainFraction * 100)
+                      : Math.min(100, Math.round(((elapsedSeconds % 3600) / 3600) * 100))
+                  }%`,
+                  background:
+                    chronoMode === 'timer'
+                      ? 'linear-gradient(90deg, #d8a25e 0%, #f5e6c8 100%)'
+                      : 'linear-gradient(90deg, #84a98c 0%, #cce3d1 100%)',
+                  transition: 'width 0.35s linear'
+                }}
+              />
+            </div>
+          </div>
+        )}
+
       {/* ALWAYS-MOUNTED HIDDEN BACKUP FILE INPUT */}
       <input
         ref={backupFileInputRef}
@@ -2688,6 +3044,56 @@ function MainShelfApp() {
                       {pushStatusMsg}
                     </div>
                   )}
+                </div>
+
+                {/* Lock Screen Live Activity Card (iOS & Android) */}
+                <div
+                  style={{
+                    background: 'rgba(255, 248, 240, 0.045)',
+                    border: '1px solid rgba(255, 248, 240, 0.10)',
+                    borderRadius: 14,
+                    padding: '10px 12px',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 10
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                      📱 Lock Screen Live Activity
+                    </div>
+                    <div style={{ fontSize: 10.5, color: '#a39a90', marginTop: 1.5 }}>
+                      Book cover &amp; live timer/stopwatch bar on Lock Screen
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      audioManager.playButtonHum();
+                      const next = !(notifPrefs.liveActivityEnabled !== false);
+                      handleUpdateNotifPrefs({ liveActivityEnabled: next });
+                      if (!next) {
+                        liveReadingActivity.stop();
+                      }
+                    }}
+                    style={{
+                      padding: '3.5px 10px',
+                      borderRadius: 999,
+                      border: '1px solid rgba(255, 248, 240, 0.18)',
+                      background:
+                        notifPrefs.liveActivityEnabled !== false
+                          ? 'rgba(132, 169, 140, 0.25)'
+                          : 'transparent',
+                      color:
+                        notifPrefs.liveActivityEnabled !== false ? '#cce3d1' : '#787067',
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      flexShrink: 0
+                    }}
+                  >
+                    {notifPrefs.liveActivityEnabled !== false ? 'ON' : 'OFF'}
+                  </button>
                 </div>
 
                 {/* Timer 00:00 Alarm Card */}
@@ -4243,9 +4649,43 @@ function MainShelfApp() {
       )}
 
       {activeTab === 'shelf' &&
+        !isTableMinimized &&
         (tableStage === 'reading-active' || tableStage === 'confirm-stop') &&
         tableSession && (
           <>
+            {/* MINIMIZE TO BACKGROUND BUTTON (Keep timer/stopwatch running while browsing Shelf & Reading Room!) */}
+            {!(chronoMode === 'timer' && isPickingTimerDuration) && (
+              <button
+                onClick={() => {
+                  audioManager.playButtonHum();
+                  setIsTableMinimized(true);
+                }}
+                title="Keep running in background"
+                style={{
+                  ...glossyRoundBtnStyle,
+                  position: 'absolute',
+                  top: 'calc(env(safe-area-inset-top, 0px) + 14px)',
+                  left: isMobile ? 16 : 28,
+                  width: 40,
+                  height: 40,
+                  zIndex: 98
+                }}
+              >
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <polyline points="6 9 12 15 18 9" />
+                </svg>
+              </button>
+            )}
+
             {/* TOP FLOATING CIRCULAR TIMER / CHRONOMETER (Pure uncluttered time dial above the book on mobile!) */}
             <div
               style={{
@@ -4485,6 +4925,9 @@ function MainShelfApp() {
                       <button
                         onClick={() => {
                           audioManager.playButtonHum();
+                          liveReadingActivity.unlockFromUserGesture(
+                            notifPrefs.liveActivityEnabled !== false
+                          );
                           elapsedSecondsRef.current = 0;
                           setElapsedSeconds(0);
                           setTimerAlarmTriggered(false);
@@ -4533,6 +4976,11 @@ function MainShelfApp() {
                       <button
                         onClick={() => {
                           audioManager.playButtonHum();
+                          if (!isChronoRunning) {
+                            liveReadingActivity.unlockFromUserGesture(
+                              notifPrefs.liveActivityEnabled !== false
+                            );
+                          }
                           setIsChronoRunning((r) => !r);
                         }}
                         title={isChronoRunning ? 'Pause' : 'Resume'}
@@ -4942,6 +5390,9 @@ function MainShelfApp() {
                         <button
                           onClick={() => {
                             audioManager.playButtonHum();
+                            liveReadingActivity.unlockFromUserGesture(
+                              notifPrefs.liveActivityEnabled !== false
+                            );
                             elapsedSecondsRef.current = 0;
                             setElapsedSeconds(0);
                             setTimerAlarmTriggered(false);
@@ -4970,6 +5421,11 @@ function MainShelfApp() {
                       <button
                         onClick={() => {
                           audioManager.playButtonHum();
+                          if (!isChronoRunning) {
+                            liveReadingActivity.unlockFromUserGesture(
+                              notifPrefs.liveActivityEnabled !== false
+                            );
+                          }
                           setIsChronoRunning((r) => !r);
                         }}
                         title={isChronoRunning ? 'Pause' : 'Resume'}
@@ -5796,7 +6252,7 @@ function MainShelfApp() {
 
           <ReadingTableDirector
             session={tableSession}
-            stage={tableStage}
+            stage={isTableMinimized ? 'idle' : tableStage}
             totalShelves={totalShelves}
             neutralCamZ={adaptiveNeutralShelfCamZ}
             isFestive={isFestiveSkin}

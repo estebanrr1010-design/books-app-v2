@@ -13,6 +13,20 @@
   "triggers": {
     "crons": ["* * * * *"]
   },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "TIMER_ALARM_DO",
+        "class_name": "ReadingTimerAlarmDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ReadingTimerAlarmDO"]
+    }
+  ],
   "kv_namespaces": [
     {
       "binding": "SHELF_PUSH_KV",
