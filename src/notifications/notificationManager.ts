@@ -12,6 +12,7 @@ const CELEBRATED_MILESTONES_KEY = 'books_celebrated_milestones_v1';
 export interface NotificationPrefs {
   timerAlarmEnabled: boolean;
   streakReminderEnabled: boolean;
+  skipIfReadToday: boolean;
   reminderTime: string; // "HH:MM" 24h format, e.g. "20:30"
   milestonesEnabled: boolean;
   weeklyGoalMinutes: number;
@@ -20,6 +21,7 @@ export interface NotificationPrefs {
 export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
   timerAlarmEnabled: true,
   streakReminderEnabled: false,
+  skipIfReadToday: true,
   reminderTime: '20:30',
   milestonesEnabled: true,
   weeklyGoalMinutes: 120
@@ -133,6 +135,10 @@ export function loadNotificationPrefs(): NotificationPrefs {
         typeof parsed.streakReminderEnabled === 'boolean'
           ? parsed.streakReminderEnabled
           : DEFAULT_NOTIFICATION_PREFS.streakReminderEnabled,
+      skipIfReadToday:
+        typeof parsed.skipIfReadToday === 'boolean'
+          ? parsed.skipIfReadToday
+          : DEFAULT_NOTIFICATION_PREFS.skipIfReadToday,
       reminderTime:
         typeof parsed.reminderTime === 'string' && /^\d{2}:\d{2}$/.test(parsed.reminderTime)
           ? parsed.reminderTime
@@ -290,6 +296,7 @@ export async function enableAndSubscribeSmartPush(
         deviceSecret,
         subscription: sub.toJSON(),
         enabled: true,
+        skipIfReadToday: ctx.prefs.skipIfReadToday !== false,
         reminderTime: ctx.prefs.reminderTime,
         timeZone,
         lastReadDateKey: ctx.stats.lastReadDateKey,
@@ -306,7 +313,7 @@ export async function enableAndSubscribeSmartPush(
 
     return {
       ok: true,
-      message: `✓ Daily reminder active for ${ctx.prefs.reminderTime} (skips days you read)`
+      message: `✓ Daily reminder active for ${ctx.prefs.reminderTime}`
     };
   } catch {
     return { ok: false, message: 'Failed to subscribe to push notifications.' };
@@ -318,7 +325,16 @@ export async function syncSmartPushMetadata(ctx: SmartPushSyncContext): Promise<
   try {
     if (Notification.permission !== 'granted') return;
     const reg = await ensureServiceWorkerRegistration();
-    const sub = await reg?.pushManager.getSubscription();
+    if (!reg) return;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager
+        .subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
+        })
+        .catch(() => null);
+    }
     if (!sub) return;
 
     const { deviceId, deviceSecret } = getOrCreateDeviceCredentials();
@@ -332,6 +348,7 @@ export async function syncSmartPushMetadata(ctx: SmartPushSyncContext): Promise<
         deviceSecret,
         subscription: sub.toJSON(),
         enabled: true,
+        skipIfReadToday: ctx.prefs.skipIfReadToday !== false,
         reminderTime: ctx.prefs.reminderTime,
         timeZone,
         lastReadDateKey: ctx.stats.lastReadDateKey,
@@ -360,14 +377,26 @@ export async function disableSmartPushSubscription(): Promise<void> {
 }
 
 export async function triggerTestSmartPush(
-  activeBookTitle?: string
+  activeBookTitle?: string,
+  delayMs = 6000
 ): Promise<{ ok: boolean; message: string }> {
   if (!isWebPushSupported() || Notification.permission !== 'granted') {
     return { ok: false, message: 'Enable Daily Streak Push first.' };
   }
   try {
     const reg = await ensureServiceWorkerRegistration();
-    const sub = await reg?.pushManager.getSubscription();
+    if (!reg) {
+      return { ok: false, message: 'Could not access Service Worker.' };
+    }
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager
+        .subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
+        })
+        .catch(() => null);
+    }
     if (!sub) {
       return { ok: false, message: 'No active push subscription — toggle OFF and ON again.' };
     }
@@ -377,16 +406,77 @@ export async function triggerTestSmartPush(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         subscription: sub.toJSON(),
-        activeBookTitle: activeBookTitle || ''
+        activeBookTitle: activeBookTitle || '',
+        delayMs
       })
     });
     const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
     if (res.ok && data?.ok) {
-      return { ok: true, message: '✓ Test push sent! Check your notifications.' };
+      return {
+        ok: true,
+        message:
+          delayMs > 0
+            ? `✓ Arriving in ${Math.round(delayMs / 1000)}s — close app or lock your iPhone now!`
+            : '✓ Test push sent! Check your notifications.'
+      };
     }
     return { ok: false, message: 'Push server could not deliver test notification.' };
   } catch {
     return { ok: false, message: 'Network error while sending test push.' };
+  }
+}
+
+export async function scheduleBackgroundReadingTimerPush(
+  dueAtMs: number,
+  minutes: number,
+  bookTitle: string
+): Promise<void> {
+  if (!isWebPushSupported()) return;
+  try {
+    if (Notification.permission !== 'granted') return;
+    const reg = await ensureServiceWorkerRegistration();
+    if (!reg) return;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager
+        .subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
+        })
+        .catch(() => null);
+    }
+    if (!sub) return;
+
+    const { deviceId, deviceSecret } = getOrCreateDeviceCredentials();
+    await fetch(`${SMART_PUSH_WORKER_URL}/api/timer-schedule`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId,
+        deviceSecret,
+        subscription: sub.toJSON(),
+        timerId: `${deviceId}-${dueAtMs}`,
+        dueAtMs,
+        minutes,
+        bookTitle
+      })
+    });
+  } catch {
+    // non-blocking background timer sync
+  }
+}
+
+export async function cancelBackgroundReadingTimerPush(): Promise<void> {
+  if (!isWebPushSupported()) return;
+  try {
+    const { deviceId, deviceSecret } = getOrCreateDeviceCredentials();
+    await fetch(`${SMART_PUSH_WORKER_URL}/api/timer-cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId, deviceSecret })
+    });
+  } catch {
+    // non-blocking cancel
   }
 }
 

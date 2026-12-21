@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'shelf-nav-shell-v7';
+const SHELL_CACHE = 'shelf-nav-shell-v8';
 
 self.addEventListener('install', () => {
   self.skipWaiting();
@@ -73,13 +73,14 @@ self.addEventListener('push', (event) => {
     }
   }
 
+  const iconUrl = new URL('./icon-192.png?v=2.8.4', self.registration.scope).href;
+  const uniqueTag = payload.tag || `shelf-push-${Date.now()}`;
+
   event.waitUntil(
-    self.registration.showNotification(payload.title, {
-      body: payload.body,
-      icon: './icon-192.png?v=2.8.2',
-      badge: './icon-192.png?v=2.8.2',
-      tag: payload.tag || 'shelf-notification',
-      renotify: true,
+    self.registration.showNotification(payload.title || 'Shelf', {
+      body: payload.body || 'Open Shelf for a quiet reading session.',
+      icon: iconUrl,
+      tag: uniqueTag,
       data: { url: payload.url || './' }
     })
   );

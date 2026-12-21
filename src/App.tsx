@@ -64,6 +64,7 @@ import {
   readInitialFestiveSkinEnabled
 } from './scene/festiveSkinUtils';
 import {
+  cancelBackgroundReadingTimerPush,
   computeReadingStreakStats,
   detectUnlockedMilestone,
   disableSmartPushSubscription,
@@ -71,6 +72,7 @@ import {
   fireLocalSystemNotification,
   loadNotificationPrefs,
   saveNotificationPrefs,
+  scheduleBackgroundReadingTimerPush,
   syncSmartPushMetadata,
   triggerTestSmartPush,
   type NotificationPrefs
@@ -97,7 +99,7 @@ function formatChronometerDigits(totalSec: number): string {
   return `${mm}:${ss}`;
 }
 
-const APP_BUILD_VERSION = 'v2.8.3';
+const APP_BUILD_VERSION = 'v2.8.4';
 
 function detectIsIOSDevice(): boolean {
   if (typeof window === 'undefined') return false;
@@ -535,11 +537,40 @@ function MainShelfApp() {
     if (isPushBusy) return;
     audioManager.playButtonHum();
     setIsPushBusy(true);
-    setPushStatusMsg('Sending test notification…');
-    const res = await triggerTestSmartPush(activeReadingBookTitle);
+    setPushStatusMsg('Scheduling 6s lock-screen test push…');
+    const res = await triggerTestSmartPush(activeReadingBookTitle, 6000);
     setIsPushBusy(false);
     setPushStatusMsg(res.message);
   }, [isPushBusy, activeReadingBookTitle]);
+
+  // Arm / cancel server-side APNs push wakeup for Reading Table countdown timers
+  // so locking the iPhone or closing the app still delivers the 00:00 alarm!
+  useEffect(() => {
+    if (
+      tableStage === 'reading-active' &&
+      isChronoRunning &&
+      chronoMode === 'timer' &&
+      notifPrefs.timerAlarmEnabled
+    ) {
+      const remainSec = Math.max(1, timerGoalSeconds - elapsedSecondsRef.current);
+      const dueAtMs = Date.now() + Math.round(remainSec * 1000);
+      const totalMins = Math.max(1, Math.round(timerGoalSeconds / 60));
+      void scheduleBackgroundReadingTimerPush(
+        dueAtMs,
+        totalMins,
+        tableSession?.book.title || 'your book'
+      );
+      return;
+    }
+    void cancelBackgroundReadingTimerPush();
+  }, [
+    tableStage,
+    isChronoRunning,
+    chronoMode,
+    timerGoalSeconds,
+    notifPrefs.timerAlarmEnabled,
+    tableSession?.book.title
+  ]);
 
   useEffect(() => {
     if (tableStage !== 'reading-active' || !isChronoRunning) return;
@@ -794,7 +825,7 @@ function MainShelfApp() {
 
       if (resBase && resBase.ok) {
         if (typeof window !== 'undefined' && 'caches' in window) {
-          const shellCache = await window.caches.open('shelf-nav-shell-v7');
+          const shellCache = await window.caches.open('shelf-nav-shell-v8');
           await shellCache.put(baseDir, resBase.clone()).catch(() => {});
         }
         const htmlText = await resBase.text().catch(() => '');
@@ -2590,7 +2621,7 @@ function MainShelfApp() {
                         <button
                           onClick={handleSendTestPush}
                           disabled={isPushBusy}
-                          title="Send test push notification"
+                          title="Sends in 6s so you can close the app or lock your phone"
                           style={{
                             height: 27,
                             padding: '0 9px',
@@ -2603,10 +2634,47 @@ function MainShelfApp() {
                             cursor: isPushBusy ? 'wait' : 'pointer'
                           }}
                         >
-                          Test
+                          Test (6s)
                         </button>
                       )}
                     </div>
+                  </div>
+
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8
+                    }}
+                  >
+                    <span style={{ fontSize: 11.5, color: '#a39a90' }}>
+                      Skip if already read today
+                    </span>
+                    <button
+                      onClick={() => {
+                        audioManager.playButtonHum();
+                        handleUpdateNotifPrefs({
+                          skipIfReadToday: !(notifPrefs.skipIfReadToday !== false)
+                        });
+                      }}
+                      style={{
+                        padding: '3px 9px',
+                        borderRadius: 999,
+                        border: '1px solid rgba(255, 248, 240, 0.18)',
+                        background:
+                          notifPrefs.skipIfReadToday !== false
+                            ? 'rgba(132, 169, 140, 0.25)'
+                            : 'transparent',
+                        color:
+                          notifPrefs.skipIfReadToday !== false ? '#cce3d1' : '#787067',
+                        fontSize: 10.5,
+                        fontWeight: 600,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      {notifPrefs.skipIfReadToday !== false ? 'ON' : 'OFF'}
+                    </button>
                   </div>
 
                   {pushStatusMsg && (
