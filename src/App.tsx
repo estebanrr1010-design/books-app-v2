@@ -97,7 +97,7 @@ function formatChronometerDigits(totalSec: number): string {
   return `${mm}:${ss}`;
 }
 
-const APP_BUILD_VERSION = 'v2.8.2';
+const APP_BUILD_VERSION = 'v2.8.3';
 
 function detectIsIOSDevice(): boolean {
   if (typeof window === 'undefined') return false;
@@ -616,6 +616,7 @@ function MainShelfApp() {
 
   // Settings & Audio States
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [settingsPopup, setSettingsPopup] = useState<'notifications' | 'data-update' | null>(null);
   const [bgMusicEnabled, setBgMusicEnabled] = useState(true);
   const [bgMusicVolume, setBgMusicVolume] = useState(0.55);
   const [sfxEnabled, setSfxEnabled] = useState(true);
@@ -793,7 +794,7 @@ function MainShelfApp() {
 
       if (resBase && resBase.ok) {
         if (typeof window !== 'undefined' && 'caches' in window) {
-          const shellCache = await window.caches.open('shelf-nav-shell-v6');
+          const shellCache = await window.caches.open('shelf-nav-shell-v7');
           await shellCache.put(baseDir, resBase.clone()).catch(() => {});
         }
         const htmlText = await resBase.text().catch(() => '');
@@ -2394,6 +2395,463 @@ function MainShelfApp() {
           {!isMobile && <span>Add</span>}
         </button>
       </div>
+
+      {/* ALWAYS-MOUNTED HIDDEN BACKUP FILE INPUT */}
+      <input
+        ref={backupFileInputRef}
+        type="file"
+        accept=".json,application/json"
+        onChange={handleImportShelfBackup}
+        style={{ display: 'none' }}
+      />
+
+      {/* SETTINGS SUB-POPUPS: NOTIFICATIONS & UPDATE / BACKUP / RESTORE */}
+      {settingsPopup && (
+        <div
+          onClick={() => {
+            audioManager.playButtonHum();
+            setSettingsPopup(null);
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 225,
+            background: 'rgba(10, 8, 7, 0.62)',
+            backdropFilter: 'blur(14px)',
+            WebkitBackdropFilter: 'blur(14px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '18px 16px'
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: 336,
+              background: 'rgba(22, 19, 17, 0.96)',
+              backdropFilter: 'blur(32px) saturate(210%)',
+              WebkitBackdropFilter: 'blur(32px) saturate(210%)',
+              border: uiPillBorder,
+              borderRadius: 24,
+              padding: '16px 18px 18px',
+              boxShadow:
+                '0 26px 58px rgba(0, 0, 0, 0.84), inset 0 1px 0 rgba(255, 248, 240, 0.16)',
+              color: '#f5f0e8',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 11
+            }}
+          >
+            {/* Popup Header with Back-to-Settings & Close */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <button
+                  onClick={() => {
+                    audioManager.playButtonHum();
+                    setSettingsPopup(null);
+                    setIsSettingsOpen(true);
+                  }}
+                  title="Back to Settings"
+                  style={{
+                    width: 28,
+                    height: 28,
+                    borderRadius: '50%',
+                    border: '1px solid rgba(255, 248, 240, 0.16)',
+                    background: 'rgba(255, 248, 240, 0.07)',
+                    color: '#e5ddd3',
+                    fontSize: 15,
+                    lineHeight: 1,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                    padding: 0
+                  }}
+                >
+                  ‹
+                </button>
+                <span style={{ fontSize: 13.5, fontWeight: 700, color: '#faf5ec' }}>
+                  {settingsPopup === 'notifications' ? 'Notifications' : 'Update & Backup'}
+                </span>
+              </div>
+
+              <button
+                onClick={() => {
+                  audioManager.playButtonHum();
+                  setSettingsPopup(null);
+                }}
+                title="Close"
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: '#a39a90',
+                  cursor: 'pointer',
+                  fontSize: 14,
+                  padding: '4px 6px'
+                }}
+              >
+                ✕
+              </button>
+            </div>
+
+            {settingsPopup === 'notifications' ? (
+              <>
+                {/* Daily Streak Push Card */}
+                <div
+                  style={{
+                    background: 'rgba(255, 248, 240, 0.045)',
+                    border: '1px solid rgba(255, 248, 240, 0.10)',
+                    borderRadius: 14,
+                    padding: '11px 12px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 9
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center'
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontSize: 12.5, fontWeight: 600 }}>🔔 Daily Streak Push</span>
+                      {streakStats.currentStreak > 0 && (
+                        <span
+                          style={{
+                            fontSize: 10,
+                            fontWeight: 700,
+                            padding: '1px 6px',
+                            borderRadius: 999,
+                            background: 'rgba(227, 168, 97, 0.18)',
+                            color: '#f0c98e'
+                          }}
+                        >
+                          🔥 {streakStats.currentStreak}d
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      onClick={handleToggleStreakPush}
+                      disabled={isPushBusy}
+                      style={{
+                        padding: '3.5px 10px',
+                        borderRadius: 999,
+                        border: '1px solid rgba(255, 248, 240, 0.18)',
+                        background: notifPrefs.streakReminderEnabled
+                          ? 'rgba(132, 169, 140, 0.28)'
+                          : 'transparent',
+                        color: notifPrefs.streakReminderEnabled ? '#cce3d1' : '#787067',
+                        fontSize: 10.5,
+                        fontWeight: 600,
+                        cursor: isPushBusy ? 'wait' : 'pointer'
+                      }}
+                    >
+                      {isPushBusy ? '…' : notifPrefs.streakReminderEnabled ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8
+                    }}
+                  >
+                    <span style={{ fontSize: 11.5, color: '#a39a90' }}>Reminder time</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <input
+                        type="time"
+                        value={notifPrefs.reminderTime}
+                        onChange={(e) => {
+                          if (e.target.value) {
+                            handleUpdateNotifPrefs({ reminderTime: e.target.value });
+                          }
+                        }}
+                        style={{
+                          height: 27,
+                          padding: '0 8px',
+                          borderRadius: 8,
+                          border: '1px solid rgba(255, 248, 240, 0.16)',
+                          background: 'rgba(255, 248, 240, 0.07)',
+                          color: '#f5f0e8',
+                          fontSize: 11.5,
+                          fontFamily: 'inherit',
+                          colorScheme: 'dark'
+                        }}
+                      />
+                      {notifPrefs.streakReminderEnabled && (
+                        <button
+                          onClick={handleSendTestPush}
+                          disabled={isPushBusy}
+                          title="Send test push notification"
+                          style={{
+                            height: 27,
+                            padding: '0 9px',
+                            borderRadius: 8,
+                            border: '1px solid rgba(255, 248, 240, 0.16)',
+                            background: 'rgba(255, 248, 240, 0.08)',
+                            color: '#e6ded3',
+                            fontSize: 11,
+                            fontWeight: 600,
+                            cursor: isPushBusy ? 'wait' : 'pointer'
+                          }}
+                        >
+                          Test
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {pushStatusMsg && (
+                    <div
+                      style={{
+                        fontSize: 10.5,
+                        color: pushStatusMsg.startsWith('✓') ? '#b6dfbf' : '#c9b49f',
+                        lineHeight: 1.32
+                      }}
+                    >
+                      {pushStatusMsg}
+                    </div>
+                  )}
+                </div>
+
+                {/* Timer 00:00 Alarm Card */}
+                <div
+                  style={{
+                    background: 'rgba(255, 248, 240, 0.045)',
+                    border: '1px solid rgba(255, 248, 240, 0.10)',
+                    borderRadius: 14,
+                    padding: '10px 12px',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 10
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>⏱️ Timer 00:00 Alarm</div>
+                    <div style={{ fontSize: 10.5, color: '#a39a90', marginTop: 1.5 }}>
+                      Library chime &amp; +5m / +10m banner
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      audioManager.playButtonHum();
+                      handleUpdateNotifPrefs({ timerAlarmEnabled: !notifPrefs.timerAlarmEnabled });
+                    }}
+                    style={{
+                      padding: '3.5px 10px',
+                      borderRadius: 999,
+                      border: '1px solid rgba(255, 248, 240, 0.18)',
+                      background: notifPrefs.timerAlarmEnabled
+                        ? 'rgba(132, 169, 140, 0.25)'
+                        : 'transparent',
+                      color: notifPrefs.timerAlarmEnabled ? '#cce3d1' : '#787067',
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      flexShrink: 0
+                    }}
+                  >
+                    {notifPrefs.timerAlarmEnabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                {/* Streak & Goal Alerts Card */}
+                <div
+                  style={{
+                    background: 'rgba(255, 248, 240, 0.045)',
+                    border: '1px solid rgba(255, 248, 240, 0.10)',
+                    borderRadius: 14,
+                    padding: '10px 12px',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 10
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>🏆 Streak &amp; Goal Alerts</div>
+                    <div style={{ fontSize: 10.5, color: '#a39a90', marginTop: 1.5 }}>
+                      Celebrate streak days &amp; weekly goals
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      audioManager.playButtonHum();
+                      handleUpdateNotifPrefs({ milestonesEnabled: !notifPrefs.milestonesEnabled });
+                    }}
+                    style={{
+                      padding: '3.5px 10px',
+                      borderRadius: 999,
+                      border: '1px solid rgba(255, 248, 240, 0.18)',
+                      background: notifPrefs.milestonesEnabled
+                        ? 'rgba(132, 169, 140, 0.25)'
+                        : 'transparent',
+                      color: notifPrefs.milestonesEnabled ? '#cce3d1' : '#787067',
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      flexShrink: 0
+                    }}
+                  >
+                    {notifPrefs.milestonesEnabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                {/* App Update Card */}
+                <div
+                  style={{
+                    background: 'rgba(255, 248, 240, 0.045)',
+                    border: '1px solid rgba(255, 248, 240, 0.10)',
+                    borderRadius: 14,
+                    padding: '11px 12px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 9
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between'
+                    }}
+                  >
+                    <span style={{ fontSize: 12, fontWeight: 600, color: '#e6ded3' }}>
+                      Current Version
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: 600,
+                        color: '#b8aea2',
+                        background: 'rgba(255, 248, 240, 0.08)',
+                        border: '1px solid rgba(255, 248, 240, 0.14)',
+                        padding: '2px 8px',
+                        borderRadius: 999
+                      }}
+                    >
+                      {APP_BUILD_VERSION}
+                    </span>
+                  </div>
+
+                  <button
+                    onClick={handleForceAppUpdate}
+                    disabled={isForceUpdating}
+                    style={{
+                      width: '100%',
+                      padding: '9px 12px',
+                      borderRadius: 11,
+                      border: '1px solid rgba(132, 169, 140, 0.42)',
+                      background: 'rgba(132, 169, 140, 0.20)',
+                      color: '#dcf0e0',
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: isForceUpdating ? 'default' : 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 7
+                    }}
+                  >
+                    <span>🔄</span>
+                    <span>{isForceUpdating ? 'Updating…' : 'Force Update App'}</span>
+                  </button>
+                </div>
+
+                {/* Backup & Restore Card */}
+                <div
+                  style={{
+                    background: 'rgba(255, 248, 240, 0.045)',
+                    border: '1px solid rgba(255, 248, 240, 0.10)',
+                    borderRadius: 14,
+                    padding: '11px 12px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8
+                  }}
+                >
+                  <div style={{ fontSize: 12, fontWeight: 600, color: '#e6ded3' }}>
+                    Local Library Backup
+                  </div>
+
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button
+                      onClick={handleExportShelfBackup}
+                      style={{
+                        flex: 1,
+                        padding: '9px 10px',
+                        borderRadius: 10,
+                        border: '1px solid rgba(255, 248, 240, 0.16)',
+                        background: 'rgba(255, 248, 240, 0.08)',
+                        color: '#f5f0e8',
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 6
+                      }}
+                    >
+                      <span>💾</span>
+                      <span>Backup</span>
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        audioManager.playButtonHum();
+                        backupFileInputRef.current?.click();
+                      }}
+                      style={{
+                        flex: 1,
+                        padding: '9px 10px',
+                        borderRadius: 10,
+                        border: '1px solid rgba(255, 248, 240, 0.16)',
+                        background: 'rgba(255, 248, 240, 0.08)',
+                        color: '#f5f0e8',
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 6
+                      }}
+                    >
+                      <span>📂</span>
+                      <span>Restore</span>
+                    </button>
+                  </div>
+
+                  {dataSyncStatus && (
+                    <div
+                      style={{
+                        fontSize: 11,
+                        color: dataSyncStatus.startsWith('✓') ? '#b6dfbf' : '#d6b49c',
+                        textAlign: 'center',
+                        fontWeight: 500
+                      }}
+                    >
+                      {dataSyncStatus}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* FLOATING TIMER ALARM & STREAK/GOAL MILESTONE BANNER */}
       {floatingAlertBanner && (
@@ -4968,293 +5426,78 @@ function MainShelfApp() {
                 />
               </div>
 
-              {/* Notifications, Timer Alarms & Streak Milestones */}
-              <div
+              {/* Single Button -> Notifications Popup */}
+              <button
+                onClick={() => {
+                  audioManager.playButtonHum();
+                  setIsSettingsOpen(false);
+                  setSettingsPopup('notifications');
+                }}
                 style={{
+                  width: '100%',
                   background: 'rgba(255, 248, 240, 0.04)',
                   border: '1px solid rgba(255, 248, 240, 0.10)',
                   borderRadius: 12,
-                  padding: '9px 11px',
+                  padding: '10px 12px',
                   display: 'flex',
-                  flexDirection: 'column',
-                  gap: 8
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  color: '#f5f0e8',
+                  cursor: 'pointer',
+                  textAlign: 'left'
                 }}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span style={{ fontSize: 12, fontWeight: 600 }}>🔔 Daily Streak Push</span>
-                    {streakStats.currentStreak > 0 && (
-                      <span
-                        style={{
-                          fontSize: 10,
-                          fontWeight: 700,
-                          padding: '1px 6px',
-                          borderRadius: 999,
-                          background: 'rgba(227, 168, 97, 0.18)',
-                          color: '#f0c98e'
-                        }}
-                      >
-                        🔥 {streakStats.currentStreak}d
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    onClick={handleToggleStreakPush}
-                    disabled={isPushBusy}
-                    style={{
-                      padding: '3px 9px',
-                      borderRadius: 999,
-                      border: '1px solid rgba(255, 248, 240, 0.18)',
-                      background: notifPrefs.streakReminderEnabled
-                        ? 'rgba(132, 169, 140, 0.28)'
-                        : 'transparent',
-                      color: notifPrefs.streakReminderEnabled ? '#cce3d1' : '#787067',
-                      fontSize: 10.5,
-                      fontWeight: 600,
-                      cursor: isPushBusy ? 'wait' : 'pointer'
-                    }}
-                  >
-                    {isPushBusy ? '…' : notifPrefs.streakReminderEnabled ? 'ON' : 'OFF'}
-                  </button>
-                </div>
-
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8
-                  }}
-                >
-                  <span style={{ fontSize: 11, color: '#a39a90' }}>Reminder time</span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <input
-                      type="time"
-                      value={notifPrefs.reminderTime}
-                      onChange={(e) => {
-                        if (e.target.value) {
-                          handleUpdateNotifPrefs({ reminderTime: e.target.value });
-                        }
-                      }}
+                <span style={{ fontSize: 12, fontWeight: 600 }}>🔔 Notifications</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  {notifPrefs.streakReminderEnabled && (
+                    <span
                       style={{
-                        height: 25,
-                        padding: '0 7px',
-                        borderRadius: 7,
-                        border: '1px solid rgba(255, 248, 240, 0.16)',
-                        background: 'rgba(255, 248, 240, 0.07)',
-                        color: '#f5f0e8',
-                        fontSize: 11,
-                        fontFamily: 'inherit',
-                        colorScheme: 'dark'
+                        fontSize: 10,
+                        fontWeight: 600,
+                        padding: '1px 7px',
+                        borderRadius: 999,
+                        background: 'rgba(132, 169, 140, 0.24)',
+                        color: '#cce3d1'
                       }}
-                    />
-                    {notifPrefs.streakReminderEnabled && (
-                      <button
-                        onClick={handleSendTestPush}
-                        disabled={isPushBusy}
-                        title="Send test push notification"
-                        style={{
-                          height: 25,
-                          padding: '0 8px',
-                          borderRadius: 7,
-                          border: '1px solid rgba(255, 248, 240, 0.16)',
-                          background: 'rgba(255, 248, 240, 0.08)',
-                          color: '#e6ded3',
-                          fontSize: 10.5,
-                          fontWeight: 600,
-                          cursor: isPushBusy ? 'wait' : 'pointer'
-                        }}
-                      >
-                        Test
-                      </button>
-                    )}
-                  </div>
+                    >
+                      Push ON
+                    </span>
+                  )}
+                  <span style={{ fontSize: 15, color: '#a39a90', lineHeight: 1 }}>›</span>
                 </div>
+              </button>
 
-                {pushStatusMsg && (
-                  <div
-                    style={{
-                      fontSize: 10,
-                      color: pushStatusMsg.startsWith('✓') ? '#b6dfbf' : '#c9b49f',
-                      lineHeight: 1.3
-                    }}
-                  >
-                    {pushStatusMsg}
-                  </div>
-                )}
-
-                <div
-                  style={{
-                    height: 1,
-                    background: 'rgba(255, 248, 240, 0.08)',
-                    margin: '1px 0'
-                  }}
-                />
-
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontSize: 11.5, fontWeight: 500, color: '#e6ded3' }}>
-                    ⏱️ Timer 00:00 Alarm
-                  </span>
-                  <button
-                    onClick={() => {
-                      audioManager.playButtonHum();
-                      handleUpdateNotifPrefs({ timerAlarmEnabled: !notifPrefs.timerAlarmEnabled });
-                    }}
-                    style={{
-                      padding: '2.5px 9px',
-                      borderRadius: 999,
-                      border: '1px solid rgba(255, 248, 240, 0.18)',
-                      background: notifPrefs.timerAlarmEnabled
-                        ? 'rgba(132, 169, 140, 0.25)'
-                        : 'transparent',
-                      color: notifPrefs.timerAlarmEnabled ? '#cce3d1' : '#787067',
-                      fontSize: 10.5,
-                      fontWeight: 600,
-                      cursor: 'pointer'
-                    }}
-                  >
-                    {notifPrefs.timerAlarmEnabled ? 'ON' : 'OFF'}
-                  </button>
-                </div>
-
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontSize: 11.5, fontWeight: 500, color: '#e6ded3' }}>
-                    🏆 Streak & Goal Alerts
-                  </span>
-                  <button
-                    onClick={() => {
-                      audioManager.playButtonHum();
-                      handleUpdateNotifPrefs({ milestonesEnabled: !notifPrefs.milestonesEnabled });
-                    }}
-                    style={{
-                      padding: '2.5px 9px',
-                      borderRadius: 999,
-                      border: '1px solid rgba(255, 248, 240, 0.18)',
-                      background: notifPrefs.milestonesEnabled
-                        ? 'rgba(132, 169, 140, 0.25)'
-                        : 'transparent',
-                      color: notifPrefs.milestonesEnabled ? '#cce3d1' : '#787067',
-                      fontSize: 10.5,
-                      fontWeight: 600,
-                      cursor: 'pointer'
-                    }}
-                  >
-                    {notifPrefs.milestonesEnabled ? 'ON' : 'OFF'}
-                  </button>
-                </div>
-              </div>
-
-              {/* Library Backup / Restore & Force Update */}
-              <div
+              {/* Single Button -> Update / Backup / Restore Popup */}
+              <button
+                onClick={() => {
+                  audioManager.playButtonHum();
+                  setIsSettingsOpen(false);
+                  setSettingsPopup('data-update');
+                }}
                 style={{
+                  width: '100%',
                   background: 'rgba(255, 248, 240, 0.04)',
                   border: '1px solid rgba(255, 248, 240, 0.10)',
                   borderRadius: 12,
-                  padding: '9px 11px',
+                  padding: '10px 12px',
                   display: 'flex',
-                  flexDirection: 'column',
-                  gap: 7
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  color: '#f5f0e8',
+                  cursor: 'pointer',
+                  textAlign: 'left'
                 }}
               >
-                <input
-                  ref={backupFileInputRef}
-                  type="file"
-                  accept=".json,application/json"
-                  onChange={handleImportShelfBackup}
-                  style={{ display: 'none' }}
-                />
-
-                <div style={{ display: 'flex', gap: 7 }}>
-                  <button
-                    onClick={handleExportShelfBackup}
-                    style={{
-                      flex: 1,
-                      padding: '7px 8px',
-                      borderRadius: 9,
-                      border: '1px solid rgba(255, 248, 240, 0.16)',
-                      background: 'rgba(255, 248, 240, 0.08)',
-                      color: '#f5f0e8',
-                      fontSize: 11.5,
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: 5
-                    }}
-                  >
-                    <span>💾</span>
-                    <span>Backup</span>
-                  </button>
-
-                  <button
-                    onClick={() => {
-                      audioManager.playButtonHum();
-                      backupFileInputRef.current?.click();
-                    }}
-                    style={{
-                      flex: 1,
-                      padding: '7px 8px',
-                      borderRadius: 9,
-                      border: '1px solid rgba(255, 248, 240, 0.16)',
-                      background: 'rgba(255, 248, 240, 0.08)',
-                      color: '#f5f0e8',
-                      fontSize: 11.5,
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: 5
-                    }}
-                  >
-                    <span>📂</span>
-                    <span>Restore</span>
-                  </button>
-                </div>
-
-                <button
-                  onClick={handleForceAppUpdate}
-                  disabled={isForceUpdating}
-                  style={{
-                    width: '100%',
-                    padding: '7px 10px',
-                    borderRadius: 9,
-                    border: '1px solid rgba(132, 169, 140, 0.38)',
-                    background: 'rgba(132, 169, 140, 0.18)',
-                    color: '#d8ecdc',
-                    fontSize: 11.5,
-                    fontWeight: 600,
-                    cursor: isForceUpdating ? 'default' : 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 6
-                  }}
-                >
-                  <span>🔄</span>
-                  <span>{isForceUpdating ? 'Updating…' : 'Force Update App'}</span>
-                </button>
-
-                {dataSyncStatus && (
-                  <div
-                    style={{
-                      fontSize: 10.5,
-                      color: dataSyncStatus.startsWith('✓') ? '#b6dfbf' : '#d6b49c',
-                      textAlign: 'center',
-                      fontWeight: 500
-                    }}
-                  >
-                    {dataSyncStatus}
-                  </div>
-                )}
-              </div>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>🔄 Update &amp; Backup</span>
+                <span style={{ fontSize: 15, color: '#a39a90', lineHeight: 1 }}>›</span>
+              </button>
             </div>
           )}
 
           <button
             onClick={() => {
               audioManager.playButtonHum();
+              setSettingsPopup(null);
               setIsSettingsOpen(!isSettingsOpen);
             }}
             title="Settings"
