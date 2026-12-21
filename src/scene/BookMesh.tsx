@@ -968,8 +968,9 @@ export const BookMesh = React.memo(function BookMesh({
       const isPrimaryElevated = canRipple && (isHovered || isHighlighted);
       const isNeighborRipple = canRipple && !isPrimaryElevated && isNeighborHovered && !isBrowseMode;
 
+      const maxSafeLift = Math.max(0.03, SHELF_HEIGHT_GAP - SHELF_THICKNESS - height - 0.47);
       const hoverY = isPrimaryElevated
-        ? defaultY + (isBrowseMode ? 0.48 : 0.36)
+        ? defaultY + Math.min(isBrowseMode ? 0.44 : 0.34, maxSafeLift)
         : isNeighborRipple
         ? defaultY + 0.08
         : defaultY;

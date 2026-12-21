@@ -8,10 +8,10 @@ import {
   SHELF_WIDTH
 } from '../books/bookUtils';
 import { getSharedLightPoolTexture, getSharedPaperGrainBumpTexture } from './pbrAssets';
+import { getSharedPineBoughTexture } from './festiveSkinUtils';
 
-// Cached procedural snowflake bokeh & pine-needle textures (created once, zero runtime allocation)
+// Cached procedural snowflake bokeh texture (created once, zero runtime allocation)
 let cachedSnowflakeTexture: THREE.CanvasTexture | null = null;
-let cachedPineBoughTexture: THREE.CanvasTexture | null = null;
 
 function getSharedSnowflakeTexture(): THREE.CanvasTexture {
   if (cachedSnowflakeTexture) return cachedSnowflakeTexture;
@@ -52,54 +52,6 @@ function getSharedSnowflakeTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace;
   cachedSnowflakeTexture = tex;
-  return tex;
-}
-
-function getSharedPineBoughTexture(): THREE.CanvasTexture {
-  if (cachedPineBoughTexture) return cachedPineBoughTexture;
-  const size = 256;
-  const cv = document.createElement('canvas');
-  cv.width = size;
-  cv.height = size;
-  const ctx = cv.getContext('2d')!;
-
-  ctx.fillStyle = '#3c6e47';
-  ctx.fillRect(0, 0, size, size);
-
-  let seed = 7331;
-  const rand = () => {
-    seed = (seed * 16807) % 2147483647;
-    return (seed - 1) / 2147483646;
-  };
-
-  // Layered spruce, cedar & frosted fir needle strokes for rich close-up evergreen texture
-  for (let i = 0; i < 820; i++) {
-    const x = rand() * size;
-    const y = rand() * size;
-    const len = 14 + rand() * 26;
-    const ang = (rand() - 0.5) * 1.15 - Math.PI / 2;
-    const shade = rand();
-    ctx.strokeStyle =
-      shade > 0.88
-        ? 'rgba(214, 228, 216, 0.50)'
-        : shade > 0.60
-        ? 'rgba(104, 158, 108, 0.78)'
-        : shade > 0.28
-        ? 'rgba(58, 108, 68, 0.82)'
-        : 'rgba(26, 58, 34, 0.85)';
-    ctx.lineWidth = 1.2 + rand() * 1.3;
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
-    ctx.stroke();
-  }
-
-  const tex = new THREE.CanvasTexture(cv);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
-  cachedPineBoughTexture = tex;
   return tex;
 }
 
@@ -475,10 +427,11 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
   // Evaluate catenary-like swag curve at normalized u in [0..1]
   const evalSwagPoint = (cfg: GarlandSwagConfig, u: number, out: THREE.Vector3) => {
     const x = THREE.MathUtils.lerp(cfg.xStart, cfg.xEnd, u);
-    const localU = (u * cfg.swags) % 1;
-    const arch = Math.sin(localU * Math.PI);
+    const localU = u >= 1 ? 0 : (u * cfg.swags) % 1;
+    // Natural gravity-draped catenary curve with fuller rounded belly
+    const arch = Math.pow(Math.sin(localU * Math.PI), 0.84);
     const y = cfg.yAnchor - arch * cfg.sagDepth;
-    const z = cfg.zFront + arch * 0.065;
+    const z = cfg.zFront + arch * 0.095;
     return out.set(x, y, z);
   };
 
@@ -491,24 +444,24 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
     };
 
     const swagsList: GarlandSwagConfig[] = [
-      // Main visible shelf garland right above the middle shelf books!
+      // Main visible shelf garland with deep, graceful catenary droop below the upper shelf beam (zero book clipping!)
       {
-        yAnchor: featuredShelfY - 0.01,
+        yAnchor: featuredShelfY + 0.16,
         zFront: SHELF_DEPTH / 2 + 0.165,
         xStart: -SHELF_WIDTH / 2 + 0.32,
         xEnd: SHELF_WIDTH / 2 - 0.32,
         swags: 3,
-        sagDepth: 0.27,
-        boughScale: 1.05
+        sagDepth: 0.42,
+        boughScale: 1.04
       },
       // Top crown garland visible in zoomed-out / placement views
       {
-        yAnchor: topCrownY + 0.04,
+        yAnchor: topCrownY + 0.14,
         zFront: SHELF_DEPTH / 2 + 0.23,
         xStart: -SHELF_WIDTH / 2 + 0.20,
         xEnd: SHELF_WIDTH / 2 - 0.20,
         swags: 3,
-        sagDepth: 0.24,
+        sagDepth: 0.40,
         boughScale: 1.0
       }
     ];
@@ -628,10 +581,10 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
     for (let k = 0; k <= midBulbs; k++) {
       const u = k / midBulbs;
       const lx = THREE.MathUtils.lerp(midSpanStart, midSpanEnd, u);
-      const gentleDip = Math.sin(((u * 5) % 1) * Math.PI) * 0.082;
-      const ly = midShelfY - SHELF_THICKNESS / 2 - 0.048 - gentleDip;
+      const gentleDip = Math.pow(Math.sin(((u >= 1 ? 0 : (u * 5) % 1)) * Math.PI), 0.86) * 0.084;
+      const ly = midShelfY - SHELF_THICKNESS / 2 - 0.036 - gentleDip;
       const lz = SHELF_DEPTH / 2 + 0.095;
-      midWirePts.push(new THREE.Vector3(lx, ly + 0.022, lz - 0.012));
+      midWirePts.push(new THREE.Vector3(lx, ly + 0.020, lz - 0.012));
       bulbPositions.push(new THREE.Vector3(lx, ly, lz));
       bulbPhases.push(rand() * Math.PI * 2);
     }
@@ -675,27 +628,29 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
         geom: createSnowdriftStripGeometry(2.55, 0.44, 0.095, r * 3.1 + 2.2)
       });
 
-      // Soft sculpted snow mounds resting naturally along the front shelf lip (clear of book spines at z <= +0.86!)
+      // Soft sculpted snow mounds resting naturally along the front shelf lip (tucked behind garland on featuredGarlandRow!)
+      const lipSnowZ =
+        r === featuredGarlandRow ? SHELF_DEPTH / 2 - 0.14 : SHELF_DEPTH / 2 + 0.01;
       patches.push({
-        pos: [-2.05, sy - 0.024, SHELF_DEPTH / 2 + 0.01],
+        pos: [-2.05, sy - 0.024, lipSnowZ],
         geom: createSnowdriftStripGeometry(1.75, 0.28, 0.074, r * 2.4 + 4.0)
       });
       patches.push({
-        pos: [0.15, sy - 0.026, SHELF_DEPTH / 2 + 0.015],
+        pos: [0.15, sy - 0.026, lipSnowZ + 0.005],
         geom: createSnowdriftStripGeometry(1.35, 0.26, 0.064, r * 2.4 + 5.3)
       });
       patches.push({
-        pos: [2.25, sy - 0.024, SHELF_DEPTH / 2 + 0.01],
+        pos: [2.25, sy - 0.024, lipSnowZ],
         geom: createSnowdriftStripGeometry(1.55, 0.28, 0.070, r * 2.4 + 6.8)
       });
     }
 
     return patches;
-  }, [topCrownY, totalShelves]);
+  }, [featuredGarlandRow, topCrownY, totalShelves]);
 
-  // 3D Falling Snowflakes Buffer (single GPU Points draw call!)
+  // 3D Falling Snowflakes Buffer spanning BOTH Bookcase and Reading Table Study Room (single GPU Points draw call!)
   const snowParticles = useMemo(() => {
-    const count = 190;
+    const count = 240;
     const positions = new Float32Array(count * 3);
     const speeds = new Float32Array(count);
     const swaySeeds = new Float32Array(count);
@@ -710,14 +665,18 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
     const yMax = topCrownY + 2.8;
 
     for (let i = 0; i < count; i++) {
-      const isForeground = i % 5 === 0;
-      // Keep most flakes at z = -0.4..+2.05 (right in front of shelves & blurred cleanly into bokeh during Spotlight!)
-      // and outer peripheral foreground flakes at |x| > 2.2 so close-up reading text is never obstructed
-      let x = (rand() - 0.5) * 18.0;
+      let x = (rand() - 0.5) * 18.5;
       const y = yMin + rand() * (yMax - yMin);
       let z = -0.4 + rand() * 2.45;
-      if (isForeground) {
-        z = 2.4 + rand() * 3.8;
+
+      if (i >= 185) {
+        // Study room & reading-table background snow (z = 7.0..23.6), keeping open-book pages clear!
+        z = 7.0 + rand() * 16.6;
+        if (z > 13.4 && z < 19.2 && Math.abs(x) < 2.3) {
+          x = (x >= 0 ? 1 : -1) * (2.3 + rand() * 6.0);
+        }
+      } else if (i % 5 === 0) {
+        z = 2.4 + rand() * 4.2;
         if (Math.abs(x) < 1.8) {
           x = (x >= 0 ? 1 : -1) * (1.8 + rand() * 5.0);
         }
@@ -747,8 +706,8 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
       map: pineTex,
       bumpMap: pineTex,
       bumpScale: 0.025,
-      color: '#a8d1ae',
-      roughness: 0.72,
+      color: '#769f7d',
+      roughness: 0.76,
       metalness: 0.02
     });
 
@@ -991,10 +950,11 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
         <mesh key={`wire-${idx}`} geometry={wg} material={skinAssets.wireMat} />
       ))}
 
-      {/* Instanced Evergreen Pine Garland Boughs */}
+      {/* Instanced Evergreen Pine Garland Boughs — frustumCulled={false} prevents vanishing when close-up book scrolling shifts origin off-screen! */}
       <instancedMesh
         ref={pineMeshRef}
         args={[skinAssets.boughGeom, skinAssets.pineMat, festiveLayout.pineMatrices.length]}
+        frustumCulled={false}
         castShadow
         receiveShadow
       />
@@ -1003,6 +963,7 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
       <instancedMesh
         ref={berryMeshRef}
         args={[skinAssets.berryGeom, skinAssets.berryMat, festiveLayout.berryMatrices.length]}
+        frustumCulled={false}
       />
 
       {/* Instanced Champagne-Gold & Ruby Ornaments */}
@@ -1013,6 +974,7 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
           skinAssets.goldBaubleMat,
           festiveLayout.goldBaubleMatrices.length
         ]}
+        frustumCulled={false}
         castShadow
       />
       <instancedMesh
@@ -1022,6 +984,7 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
           skinAssets.redBaubleMat,
           festiveLayout.redBaubleMatrices.length
         ]}
+        frustumCulled={false}
         castShadow
       />
 
@@ -1029,10 +992,12 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
       <instancedMesh
         ref={bulbMeshRef}
         args={[skinAssets.bulbGeom, skinAssets.bulbMat, festiveLayout.bulbPositions.length]}
+        frustumCulled={false}
       />
       <instancedMesh
         ref={haloMeshRef}
         args={[skinAssets.haloGeom, skinAssets.haloMat, festiveLayout.bulbPositions.length]}
+        frustumCulled={false}
       />
 
       {/* Sculpted Resting Snowdrifts on Top Crown & Shelves */}
@@ -1047,7 +1012,11 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
       ))}
 
       {/* Gentle Falling 3D Snowflakes */}
-      <points geometry={snowParticles.geom} material={skinAssets.fallingSnowMat} />
+      <points
+        geometry={snowParticles.geom}
+        material={skinAssets.fallingSnowMat}
+        frustumCulled={false}
+      />
     </group>
   );
 });

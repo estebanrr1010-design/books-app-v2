@@ -1,4 +1,57 @@
+import * as THREE from 'three';
+
 export const FESTIVE_SKIN_STORAGE_KEY = 'books_festive_skin_pref_v1';
+
+let cachedDeepForestPineTexture: THREE.CanvasTexture | null = null;
+
+export function getSharedPineBoughTexture(): THREE.CanvasTexture {
+  if (cachedDeepForestPineTexture) return cachedDeepForestPineTexture;
+  const size = 256;
+  const cv = document.createElement('canvas');
+  cv.width = size;
+  cv.height = size;
+  const ctx = cv.getContext('2d')!;
+
+  // Rich, deep noble-fir forest evergreen base
+  ctx.fillStyle = '#204228';
+  ctx.fillRect(0, 0, size, size);
+
+  let seed = 7331;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  // Layered dark spruce, noble fir & subtle frosted evergreen needle strokes
+  for (let i = 0; i < 860; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const len = 14 + rand() * 26;
+    const ang = (rand() - 0.5) * 1.15 - Math.PI / 2;
+    const shade = rand();
+    ctx.strokeStyle =
+      shade > 0.91
+        ? 'rgba(138, 172, 144, 0.34)'
+        : shade > 0.58
+        ? 'rgba(54, 98, 62, 0.82)'
+        : shade > 0.26
+        ? 'rgba(30, 66, 38, 0.86)'
+        : 'rgba(14, 34, 19, 0.90)';
+    ctx.lineWidth = 1.2 + rand() * 1.3;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(cv);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  cachedDeepForestPineTexture = tex;
+  return tex;
+}
 
 export interface StoredFestivePref {
   enabled: boolean;

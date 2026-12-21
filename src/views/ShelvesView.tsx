@@ -2,8 +2,14 @@ import { useState, useMemo } from 'react';
 import type { BookPageEntry, SavedBook, ShelfCollection } from '../db';
 import { getBookDimensions } from '../books/bookUtils';
 import { audioManager } from '../audio/SoundSystem';
+import {
+  FestiveTabBackdrop,
+  MiniBronzeTreeBookend,
+  MiniShelfGarlandTrim
+} from '../components/FestiveTabBackdrop';
 
 const QUICK_SHELF_PRESETS = ['Favorites', 'To Read', 'Classics', 'Sci-Fi & Fantasy', 'Archive'];
+const FESTIVE_SHELF_PRESETS = ['Holiday Reads', 'Favorites', 'To Read', 'Classics', 'Sci-Fi & Fantasy'];
 
 export function ShelvesView({
   shelves,
@@ -12,6 +18,7 @@ export function ShelvesView({
   allEntries,
   isLight,
   isMobile,
+  isFestive = false,
   onSelectShelf,
   onCreateShelf,
   onRenameShelf,
@@ -23,6 +30,7 @@ export function ShelvesView({
   allEntries: BookPageEntry[];
   isLight: boolean;
   isMobile: boolean;
+  isFestive?: boolean;
   onSelectShelf: (shelfId: number) => void;
   onCreateShelf: (name: string) => Promise<void>;
   onRenameShelf: (shelfId: number, newName: string) => Promise<void>;
@@ -57,11 +65,19 @@ export function ShelvesView({
     return map;
   }, [shelves, allBooks]);
 
-  const pageBg = isLight
+  const pageBg = isFestive
+    ? isLight
+      ? 'radial-gradient(circle at 50% 0%, #e7ece5 0%, #e4dac9 55%, #d8cab6 100%)'
+      : 'radial-gradient(circle at 50% 0%, #17231b 0%, #13100e 58%, #0d0b09 100%)'
+    : isLight
     ? 'radial-gradient(circle at 50% 0%, #ede4d5 0%, #e3d7c5 65%, #d8cab6 100%)'
     : 'radial-gradient(circle at 50% 0%, #1b1614 0%, #120f0d 60%, #0d0b09 100%)';
   const cardBg = isLight ? 'rgba(248, 242, 232, 0.90)' : 'rgba(28, 23, 20, 0.86)';
-  const cardBorder = isLight
+  const cardBorder = isFestive
+    ? isLight
+      ? '1px solid rgba(58, 98, 68, 0.22)'
+      : '1px solid rgba(223, 180, 106, 0.18)'
+    : isLight
     ? '1px solid rgba(112, 88, 60, 0.18)'
     : '1px solid rgba(255, 248, 240, 0.11)';
   const primaryText = isLight ? '#221c16' : '#f5f0e8';
@@ -94,7 +110,8 @@ export function ShelvesView({
         touchAction: 'pan-y'
       }}
     >
-      <div style={{ maxWidth: 1080, margin: '0 auto' }}>
+      {isFestive && <FestiveTabBackdrop isLight={isLight} />}
+      <div style={{ maxWidth: 1080, margin: '0 auto', position: 'relative', zIndex: 2 }}>
         {/* Header */}
         <div
           style={{
@@ -112,10 +129,14 @@ export function ShelvesView({
                 fontSize: isMobile ? 21 : 26,
                 color: primaryText,
                 fontWeight: 700,
-                letterSpacing: '-0.02em'
+                letterSpacing: '-0.02em',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8
               }}
             >
-              Shelves
+              <span>Shelves</span>
+              {isFestive && <span style={{ fontSize: isMobile ? 17 : 20 }}>🎄</span>}
             </h1>
             <div style={{ fontSize: 12.5, color: secondaryText, marginTop: 2 }}>
               {shelves.length} {shelves.length === 1 ? 'shelf' : 'shelves'} · {allBooks.length}{' '}
@@ -131,8 +152,16 @@ export function ShelvesView({
             style={{
               padding: '9px 16px',
               borderRadius: 12,
-              border: '1px solid rgba(132, 169, 140, 0.45)',
-              background: isLight ? '#26201b' : 'rgba(132, 169, 140, 0.22)',
+              border: isFestive
+                ? '1px solid rgba(223, 180, 106, 0.52)'
+                : '1px solid rgba(132, 169, 140, 0.45)',
+              background: isFestive
+                ? isLight
+                  ? '#1f3b28'
+                  : 'rgba(38, 76, 48, 0.62)'
+                : isLight
+                ? '#26201b'
+                : 'rgba(132, 169, 140, 0.22)',
               color: '#eaf4ec',
               fontWeight: 600,
               fontSize: 13,
@@ -227,7 +256,7 @@ export function ShelvesView({
             </div>
 
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {QUICK_SHELF_PRESETS.map((preset) => (
+              {(isFestive ? FESTIVE_SHELF_PRESETS : QUICK_SHELF_PRESETS).map((preset) => (
                 <button
                   key={preset}
                   type="button"
@@ -280,7 +309,9 @@ export function ShelvesView({
                 style={{
                   background: cardBg,
                   border: isCurrent
-                    ? '1.5px solid rgba(132, 169, 140, 0.65)'
+                    ? isFestive
+                      ? '1.5px solid rgba(223, 180, 106, 0.65)'
+                      : '1.5px solid rgba(132, 169, 140, 0.65)'
                     : cardBorder,
                   borderRadius: 20,
                   padding: isMobile ? 14 : 18,
@@ -371,14 +402,19 @@ export function ShelvesView({
                             fontWeight: 700,
                             padding: '2px 8px',
                             borderRadius: 999,
-                            background: isLight
+                            background: isFestive
+                              ? isLight
+                                ? 'rgba(42, 92, 56, 0.18)'
+                                : 'rgba(46, 88, 56, 0.46)'
+                              : isLight
                               ? 'rgba(76, 130, 92, 0.18)'
                               : 'rgba(132, 169, 140, 0.24)',
-                            color: isLight ? '#2d593a' : '#bfe0c7',
+                            border: isFestive ? '1px solid rgba(223, 180, 106, 0.36)' : 'none',
+                            color: isLight ? '#234c30' : '#d6ecd9',
                             flexShrink: 0
                           }}
                         >
-                          Active
+                          {isFestive ? '🎄 Active' : 'Active'}
                         </span>
                       )}
                     </div>
@@ -450,6 +486,7 @@ export function ShelvesView({
                 {/* Mini Wooden Bookcase Spine Strip Preview */}
                 <div
                   style={{
+                    position: 'relative',
                     background: isLight
                       ? 'linear-gradient(180deg, rgba(162, 130, 96, 0.22) 0%, rgba(145, 113, 80, 0.34) 100%)'
                       : 'linear-gradient(180deg, rgba(64, 45, 32, 0.48) 0%, rgba(46, 32, 22, 0.72) 100%)',
@@ -460,12 +497,13 @@ export function ShelvesView({
                       : '1px solid rgba(140, 105, 75, 0.22)'
                   }}
                 >
+                  {isFestive && <MiniShelfGarlandTrim isLight={isLight} />}
                   <div
                     style={{
                       height: 76,
                       display: 'flex',
                       alignItems: 'flex-end',
-                      justifyContent: shelfBooks.length > 0 ? 'center' : 'center',
+                      justifyContent: 'center',
                       gap: 2.5,
                       overflow: 'hidden'
                     }}
@@ -482,32 +520,36 @@ export function ShelvesView({
                         Empty shelf — tap to open & add books
                       </span>
                     ) : (
-                      shelfBooks.slice(0, 18).map((b) => {
-                        const dim = getBookDimensions(b);
-                        const w = Math.max(10, Math.min(22, Math.round(dim.thickness * 34)));
-                        const h = Math.max(48, Math.min(72, Math.round(dim.height * 30)));
-                        const c = b.extractedColor || b.color || '#5c4332';
-                        return (
-                          <div
-                            key={b.id}
-                            style={{
-                              width: w,
-                              height: h,
-                              borderRadius: '2px 2px 1px 1px',
-                              background: b.spineUrl
-                                ? `url(${b.spineUrl}) center / 100% 100% no-repeat`
-                                : `linear-gradient(90deg, rgba(0,0,0,0.28) 0%, rgba(255,255,255,0.12) 25%, transparent 60%, rgba(0,0,0,0.32) 100%), ${c}`,
-                              boxShadow: '0 2px 4px rgba(0,0,0,0.35)',
-                              flexShrink: 0
-                            }}
-                          />
-                        );
-                      })
+                      <>
+                        {shelfBooks.slice(0, 16).map((b) => {
+                          const dim = getBookDimensions(b);
+                          const w = Math.max(10, Math.min(22, Math.round(dim.thickness * 34)));
+                          const h = Math.max(48, Math.min(72, Math.round(dim.height * 30)));
+                          const c = b.extractedColor || b.color || '#5c4332';
+                          return (
+                            <div
+                              key={b.id}
+                              style={{
+                                width: w,
+                                height: h,
+                                borderRadius: '2px 2px 1px 1px',
+                                background: b.spineUrl
+                                  ? `url(${b.spineUrl}) center / 100% 100% no-repeat`
+                                  : `linear-gradient(90deg, rgba(0,0,0,0.28) 0%, rgba(255,255,255,0.12) 25%, transparent 60%, rgba(0,0,0,0.32) 100%), ${c}`,
+                                boxShadow: '0 2px 4px rgba(0,0,0,0.35)',
+                                flexShrink: 0
+                              }}
+                            />
+                          );
+                        })}
+                        {isFestive && <MiniBronzeTreeBookend height={46} />}
+                      </>
                     )}
                   </div>
-                  {/* Wooden Plank Ledge */}
+                  {/* Wooden Plank Ledge (+ Subtle Resting Snowdrifts when Festive) */}
                   <div
                     style={{
+                      position: 'relative',
                       height: 9,
                       margin: '0 -12px',
                       borderRadius: '0 0 12px 12px',
@@ -515,7 +557,36 @@ export function ShelvesView({
                         ? 'linear-gradient(180deg, #b8946e 0%, #9c7a56 100%)'
                         : 'linear-gradient(180deg, #6e5039 0%, #513927 100%)'
                     }}
-                  />
+                  >
+                    {isFestive && (
+                      <>
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            position: 'absolute',
+                            left: 8,
+                            top: -2.5,
+                            width: 38,
+                            height: 4,
+                            borderRadius: '6px 6px 2px 2px',
+                            background: isLight ? '#ffffff' : 'rgba(238, 234, 226, 0.88)'
+                          }}
+                        />
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            position: 'absolute',
+                            right: 10,
+                            top: -2.5,
+                            width: 32,
+                            height: 4,
+                            borderRadius: '6px 6px 2px 2px',
+                            background: isLight ? '#ffffff' : 'rgba(238, 234, 226, 0.88)'
+                          }}
+                        />
+                      </>
+                    )}
+                  </div>
                 </div>
 
                 {/* Footer Meta */}

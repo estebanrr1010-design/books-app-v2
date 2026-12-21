@@ -10,6 +10,11 @@ import {
 } from '../books/bookUtils';
 import { audioManager } from '../audio/SoundSystem';
 import { TypesetBookPageView } from '../components/OpenBookStudio';
+import {
+  FestiveTabBackdrop,
+  MiniBronzeTreeBookend,
+  MiniShelfGarlandTrim
+} from '../components/FestiveTabBackdrop';
 
 type SubViewMode = 'covers' | 'commonplace' | 'spectrum';
 type SortMode = 'recent' | 'rating' | 'pages' | 'title' | 'shelf';
@@ -66,6 +71,7 @@ export function ReadingRoomView({
   onExpandedPageChange,
   isLight,
   isMobile,
+  isFestive = false,
   onInspectOnShelf,
   onOpenBookReader,
   onStartBookTimer,
@@ -81,6 +87,7 @@ export function ReadingRoomView({
   onExpandedPageChange?: (expanded: boolean) => void;
   isLight: boolean;
   isMobile: boolean;
+  isFestive?: boolean;
   onInspectOnShelf: (bookId: number) => void;
   onOpenBookReader: (bookId: number, entryIndex?: number) => void;
   onStartBookTimer: (bookId: number) => void;
@@ -276,11 +283,19 @@ export function ReadingRoomView({
     spectrumBooks.find((b) => b.id === selectedSpectrumId) || spectrumBooks[0] || null;
 
   // Pure warm charcoal / espresso dark palette (zero blue hues!) & warm oatmeal/limestone light palette (less white!)
-  const pageBg = isLight
+  const pageBg = isFestive
+    ? isLight
+      ? 'radial-gradient(circle at 50% 0%, #e7ede5 0%, #e4dac9 55%, #d8cab6 100%)'
+      : 'radial-gradient(circle at 50% 0%, #17231b 0%, #120f0d 58%, #0c0a09 100%)'
+    : isLight
     ? 'radial-gradient(circle at 50% 0%, #ede4d5 0%, #e3d7c5 65%, #d8cab6 100%)'
     : 'radial-gradient(circle at 50% 0%, #191513 0%, #110e0c 60%, #0c0a09 100%)';
   const cardBg = isLight ? 'rgba(248, 242, 232, 0.90)' : 'rgba(26, 22, 20, 0.82)';
-  const cardBorder = isLight
+  const cardBorder = isFestive
+    ? isLight
+      ? '1px solid rgba(58, 98, 68, 0.22)'
+      : '1px solid rgba(223, 180, 106, 0.17)'
+    : isLight
     ? '1px solid rgba(112, 88, 60, 0.18)'
     : '1px solid rgba(255, 248, 240, 0.10)';
   const primaryText = isLight ? '#211c17' : '#f5f0e8';
@@ -305,6 +320,8 @@ export function ReadingRoomView({
         touchAction: 'pan-y'
       }}
     >
+      {isFestive && <FestiveTabBackdrop isLight={isLight} />}
+
       {/* Top Scroll Fade Backdrop so scrolled spines/cards never clash behind the floating top navigation pills */}
       <div
         style={{
@@ -321,7 +338,7 @@ export function ReadingRoomView({
         }}
       />
 
-      <div style={{ maxWidth: 1180, margin: '0 auto' }}>
+      <div style={{ maxWidth: 1180, margin: '0 auto', position: 'relative', zIndex: 2 }}>
         {/* Clean Single-Row Minimal Header + Inline Summary */}
         <div
           style={{
@@ -340,10 +357,14 @@ export function ReadingRoomView({
                 fontSize: isMobile ? 21 : 26,
                 color: primaryText,
                 fontWeight: 700,
-                letterSpacing: '-0.02em'
+                letterSpacing: '-0.02em',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8
               }}
             >
-              Reading Room
+              <span>Reading Room</span>
+              {isFestive && <span style={{ fontSize: isMobile ? 17 : 20 }}>🎄</span>}
             </h1>
             {shelfName && (
               <span style={{ fontSize: 12.5, fontWeight: 600, color: secondaryText }}>
@@ -419,12 +440,19 @@ export function ReadingRoomView({
                     flex: isMobile ? 1 : 'initial',
                     padding: isMobile ? '7px 8px' : '7px 14px',
                     borderRadius: 9,
-                    border: 'none',
+                    border:
+                      active && isFestive
+                        ? '1px solid rgba(223, 180, 106, 0.44)'
+                        : '1px solid transparent',
                     cursor: 'pointer',
                     fontSize: isMobile ? 12 : 12.5,
                     fontWeight: 600,
                     background: active
-                      ? isLight
+                      ? isFestive
+                        ? isLight
+                          ? '#1f3d28'
+                          : 'rgba(42, 82, 52, 0.58)'
+                        : isLight
                         ? '#241f1b'
                         : 'rgba(245, 240, 232, 0.16)'
                       : 'transparent',
@@ -652,7 +680,11 @@ export function ReadingRoomView({
                     display: 'flex',
                     flexDirection: 'column',
                     justifyContent: 'space-between',
-                    boxShadow: isLight
+                    boxShadow: isFestive
+                      ? isLight
+                        ? '0 8px 22px rgba(48, 76, 54, 0.08), inset 0 2px 0 rgba(255, 255, 255, 0.85)'
+                        : '0 12px 28px rgba(0, 0, 0, 0.46), inset 0 1.5px 0 rgba(240, 236, 228, 0.22)'
+                      : isLight
                       ? '0 8px 22px rgba(70, 52, 30, 0.06)'
                       : '0 12px 28px rgba(0, 0, 0, 0.42)'
                   }}
@@ -829,7 +861,7 @@ export function ReadingRoomView({
                           fontSize: 14
                         }}
                       >
-                        🪵
+                        {isFestive ? '🎄' : '🪵'}
                       </button>
                     </div>
                   </div>
@@ -845,6 +877,7 @@ export function ReadingRoomView({
             <div
               className="seamless-glass-scroll"
               style={{
+                position: 'relative',
                 background: cardBg,
                 border: cardBorder,
                 borderRadius: 20,
@@ -852,6 +885,7 @@ export function ReadingRoomView({
                 overflowX: 'auto'
               }}
             >
+              {isFestive && <MiniShelfGarlandTrim isLight={isLight} />}
               <div
                 style={{
                   display: 'flex',
@@ -898,7 +932,9 @@ export function ReadingRoomView({
                           ? `url(${book.spineUrl}) center / 100% 100% no-repeat`
                           : `linear-gradient(90deg, rgba(0,0,0,0.34) 0%, rgba(255,255,255,0.09) 20%, transparent 50%, rgba(0,0,0,0.38) 100%), ${bg}`,
                         border: isChosen
-                          ? '2px solid #b7d5be'
+                          ? isFestive
+                            ? '2px solid #dfb46a'
+                            : '2px solid #b7d5be'
                           : `1px solid ${foil.border}`,
                         transform: isChosen ? 'translateY(-12px)' : 'translateY(0)',
                         transition: 'transform 0.2s ease',
@@ -959,9 +995,15 @@ export function ReadingRoomView({
                     </div>
                   );
                 })}
+                {isFestive && spectrumBooks.length > 0 && (
+                  <div style={{ marginLeft: 4, paddingBottom: 1 }}>
+                    <MiniBronzeTreeBookend height={isMobile ? 68 : 82} />
+                  </div>
+                )}
               </div>
               <div
                 style={{
+                  position: 'relative',
                   height: 14,
                   margin: '0 -20px',
                   background: isLight
@@ -969,7 +1011,36 @@ export function ReadingRoomView({
                     : 'linear-gradient(180deg, #3a2a1f 0%, #241912 100%)',
                   borderRadius: '0 0 20px 20px'
                 }}
-              />
+              >
+                {isFestive && (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        position: 'absolute',
+                        left: 16,
+                        top: -3,
+                        width: 64,
+                        height: 5,
+                        borderRadius: '8px 8px 2px 2px',
+                        background: isLight ? '#ffffff' : 'rgba(238, 234, 226, 0.86)'
+                      }}
+                    />
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        position: 'absolute',
+                        right: 18,
+                        top: -3,
+                        width: 54,
+                        height: 5,
+                        borderRadius: '8px 8px 2px 2px',
+                        background: isLight ? '#ffffff' : 'rgba(238, 234, 226, 0.86)'
+                      }}
+                    />
+                  </>
+                )}
+              </div>
             </div>
 
             {activeSpectrumBook && (() => {
@@ -1226,8 +1297,16 @@ export function ReadingRoomView({
                           height: 39,
                           padding: isMobile ? '0 10px' : '0 14px',
                           borderRadius: 11,
-                          border: '1px solid rgba(132, 169, 140, 0.48)',
-                          background: isLight ? '#2b4734' : 'rgba(132, 169, 140, 0.22)',
+                          border: isFestive
+                            ? '1px solid rgba(223, 180, 106, 0.52)'
+                            : '1px solid rgba(132, 169, 140, 0.48)',
+                          background: isFestive
+                            ? isLight
+                              ? '#1f3d28'
+                              : 'rgba(38, 76, 48, 0.58)'
+                            : isLight
+                            ? '#2b4734'
+                            : 'rgba(132, 169, 140, 0.22)',
                           color: '#edf5ef',
                           fontSize: 12.5,
                           fontWeight: 600,
@@ -1320,7 +1399,7 @@ export function ReadingRoomView({
                           fontSize: 16
                         }}
                       >
-                        🪵
+                        {isFestive ? '🎄' : '🪵'}
                       </button>
                     </div>
                   </div>
@@ -1619,6 +1698,8 @@ export function ReadingRoomView({
                                   ? isLight
                                     ? 'rgba(42, 34, 25, 0.07)'
                                     : 'rgba(255, 248, 240, 0.06)'
+                                  : isFestive
+                                  ? `rgba(46, 114, 64, ${Math.min(1, intensity + 0.08)})`
                                   : `rgba(126, 173, 136, ${intensity})`,
                               border:
                                 day.daysAgo === 0
@@ -1725,7 +1806,12 @@ export function ReadingRoomView({
                         padding: isMobile ? 12 : 16,
                         display: 'flex',
                         flexDirection: 'column',
-                        gap: 10
+                        gap: 10,
+                        boxShadow: isFestive
+                          ? isLight
+                            ? '0 8px 20px rgba(48, 76, 54, 0.07), inset 0 2px 0 rgba(223, 180, 106, 0.35)'
+                            : '0 12px 26px rgba(0, 0, 0, 0.44), inset 0 1.5px 0 rgba(223, 180, 106, 0.28)'
+                          : 'none'
                       }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
@@ -1768,8 +1854,16 @@ export function ReadingRoomView({
                               height: 32,
                               padding: '0 12px',
                               borderRadius: 9,
-                              border: '1px solid rgba(132, 169, 140, 0.42)',
-                              background: isLight ? '#241f1b' : 'rgba(132, 169, 140, 0.20)',
+                              border: isFestive
+                                ? '1px solid rgba(223, 180, 106, 0.48)'
+                                : '1px solid rgba(132, 169, 140, 0.42)',
+                              background: isFestive
+                                ? isLight
+                                  ? '#1f3d28'
+                                  : 'rgba(38, 76, 48, 0.56)'
+                                : isLight
+                                ? '#241f1b'
+                                : 'rgba(132, 169, 140, 0.20)',
                               color: isLight ? '#f5f0e8' : '#d9ebe0',
                               fontSize: 11.5,
                               fontWeight: 600,

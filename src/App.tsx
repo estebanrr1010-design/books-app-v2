@@ -81,7 +81,7 @@ function formatChronometerDigits(totalSec: number): string {
   return `${mm}:${ss}`;
 }
 
-const APP_BUILD_VERSION = 'v2.6';
+const APP_BUILD_VERSION = 'v2.7';
 
 function computeExactViewportHeight(): number {
   if (typeof window === 'undefined') return 844;
@@ -1394,10 +1394,14 @@ function MainShelfApp() {
     }
   };
 
-  // Glossy transparent warm glass surfaces (zero blue hues!)
+  // Glossy transparent warm glass surfaces (with subtle champagne-gold trim when Festive Skin is ON!)
   const isLight = theme === 'light';
   const uiPillBg = isLight ? 'rgba(28, 24, 21, 0.86)' : 'rgba(22, 19, 17, 0.66)';
-  const uiPillBorder = isLight
+  const uiPillBorder = isFestiveSkin
+    ? isLight
+      ? '1px solid rgba(223, 180, 106, 0.36)'
+      : '1px solid rgba(223, 180, 106, 0.30)'
+    : isLight
     ? '1px solid rgba(255, 248, 240, 0.18)'
     : '1px solid rgba(255, 248, 240, 0.22)';
   const uiPillShadow = isLight
@@ -1773,11 +1777,19 @@ function MainShelfApp() {
               height: 32,
               padding: isMobile ? '0 12px' : '0 15px',
               borderRadius: 999,
-              border: 'none',
+              border:
+                activeTab === 'shelf' && isFestiveSkin
+                  ? '1px solid rgba(223, 180, 106, 0.44)'
+                  : '1px solid transparent',
               cursor: 'pointer',
               fontSize: 12.5,
               fontWeight: 600,
-              background: activeTab === 'shelf' ? 'rgba(245, 240, 232, 0.16)' : 'transparent',
+              background:
+                activeTab === 'shelf'
+                  ? isFestiveSkin
+                    ? 'rgba(38, 76, 48, 0.62)'
+                    : 'rgba(245, 240, 232, 0.16)'
+                  : 'transparent',
               color: activeTab === 'shelf' ? '#f5f0e8' : '#a39a90',
               display: 'flex',
               alignItems: 'center',
@@ -1801,11 +1813,19 @@ function MainShelfApp() {
               height: 32,
               padding: isMobile ? '0 12px' : '0 15px',
               borderRadius: 999,
-              border: 'none',
+              border:
+                activeTab === 'shelves' && isFestiveSkin
+                  ? '1px solid rgba(223, 180, 106, 0.44)'
+                  : '1px solid transparent',
               cursor: 'pointer',
               fontSize: 12.5,
               fontWeight: 600,
-              background: activeTab === 'shelves' ? 'rgba(245, 240, 232, 0.16)' : 'transparent',
+              background:
+                activeTab === 'shelves'
+                  ? isFestiveSkin
+                    ? 'rgba(38, 76, 48, 0.62)'
+                    : 'rgba(245, 240, 232, 0.16)'
+                  : 'transparent',
               color: activeTab === 'shelves' ? '#f5f0e8' : '#a39a90',
               display: 'flex',
               alignItems: 'center',
@@ -1829,11 +1849,19 @@ function MainShelfApp() {
               height: 32,
               padding: isMobile ? '0 12px' : '0 15px',
               borderRadius: 999,
-              border: 'none',
+              border:
+                activeTab === 'reading-room' && isFestiveSkin
+                  ? '1px solid rgba(223, 180, 106, 0.44)'
+                  : '1px solid transparent',
               cursor: 'pointer',
               fontSize: 12.5,
               fontWeight: 600,
-              background: activeTab === 'reading-room' ? 'rgba(245, 240, 232, 0.16)' : 'transparent',
+              background:
+                activeTab === 'reading-room'
+                  ? isFestiveSkin
+                    ? 'rgba(38, 76, 48, 0.62)'
+                    : 'rgba(245, 240, 232, 0.16)'
+                  : 'transparent',
               color: activeTab === 'reading-room' ? '#f5f0e8' : '#a39a90',
               display: 'flex',
               alignItems: 'center',
@@ -1901,6 +1929,7 @@ function MainShelfApp() {
           allEntries={allEntries}
           isLight={isLight}
           isMobile={isMobile}
+          isFestive={isFestiveSkin}
           onSelectShelf={handleSelectShelfCollection}
           onCreateShelf={handleCreateShelfCollection}
           onRenameShelf={handleRenameShelfCollection}
@@ -1920,6 +1949,7 @@ function MainShelfApp() {
           onExpandedPageChange={setIsPageModalExpanded}
           isLight={isLight}
           isMobile={isMobile}
+          isFestive={isFestiveSkin}
           onInspectOnShelf={(bookId) => {
             setActiveTab('shelf');
             setSelectedId(bookId);
@@ -4403,7 +4433,7 @@ function MainShelfApp() {
 
           <NeutralLibraryLightingRig
             totalShelves={totalShelves}
-            isSelected={isSelected || isTableActive}
+            isSelected={isSelected}
             isMobile={isMobile}
             lampMood={lampMood}
             onToggleLampMood={handleToggleLampMood}
@@ -4422,13 +4452,10 @@ function MainShelfApp() {
             <FestiveHolidaySkin
               totalShelves={totalShelves}
               themeProgressRef={themeProgressRef}
-              isHidden={isTableActive}
             />
           )}
 
-          {!isSelected &&
-            !isHoldingPlacingBook &&
-            !isTableActive &&
+          {!isHoldingPlacingBook &&
             shelfLayout.bookends.map((be) => (
               <ShelfBookend
                 key={`bookend-${be.row}`}
@@ -4437,6 +4464,7 @@ function MainShelfApp() {
                 totalShelves={totalShelves}
                 isRelaxedLean={bookTiltEnabled && (relaxedRows[be.row] ?? true)}
                 isFestive={isFestiveSkin}
+                interactive={!isSelected && !isTableActive}
                 onToggleLean={handleToggleRowLean}
               />
             ))}
@@ -4530,6 +4558,7 @@ function MainShelfApp() {
             stage={tableStage}
             totalShelves={totalShelves}
             neutralCamZ={adaptiveNeutralShelfCamZ}
+            isFestive={isFestiveSkin}
             themeProgressRef={themeProgressRef}
             controlsRef={controlsRef}
             onFlightToTableComplete={() => setTableStage('choosing-mode')}

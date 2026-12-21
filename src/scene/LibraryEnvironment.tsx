@@ -763,6 +763,7 @@ export const ShelfBookend = React.memo(function ShelfBookend({
   totalShelves,
   isRelaxedLean,
   isFestive = false,
+  interactive = true,
   onToggleLean
 }: {
   x: number;
@@ -770,6 +771,7 @@ export const ShelfBookend = React.memo(function ShelfBookend({
   totalShelves: number;
   isRelaxedLean: boolean;
   isFestive?: boolean;
+  interactive?: boolean;
   onToggleLean: (row: number) => void;
 }) {
   const groupRef = useRef<THREE.Group>(null!);
@@ -819,13 +821,16 @@ export const ShelfBookend = React.memo(function ShelfBookend({
       ref={groupRef}
       position={[x + 0.05, shelfTopY, 0.04]}
       onPointerOver={(e) => {
+        if (!interactive) return;
         e.stopPropagation();
         document.body.style.cursor = 'pointer';
       }}
       onPointerOut={() => {
+        if (!interactive) return;
         document.body.style.cursor = 'default';
       }}
       onPointerDown={(e) => {
+        if (!interactive) return;
         e.stopPropagation();
         nudgeRef.current = 1.0;
         audioManager.playSpineTick();
@@ -1273,14 +1278,14 @@ export const ArchitecturalBookcase = React.memo(function ArchitecturalBookcase({
 
   return (
     <group>
-      {/* Single Grounded Wide-Plank Hardwood Floor spanning both Bookcase and Reading Table (zero duplicate overdraw!) */}
+      {/* Single Grounded Wide-Plank Hardwood Floor spanning Bookcase, Reading Table, and Far Study Wall */}
       <mesh
-        position={[0, floorY, 8.2]}
+        position={[0, floorY, 11.4]}
         rotation={[-Math.PI / 2, 0, 0]}
         material={floorMaterial}
         receiveShadow
       >
-        <planeGeometry args={[50, 48]} />
+        <planeGeometry args={[64, 58]} />
       </mesh>
 
       {/* Soft Ambient-Occlusion Contact Shadow anchoring the bookcase base plinth onto the floor */}

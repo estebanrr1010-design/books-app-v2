@@ -13,9 +13,11 @@ import { audioManager } from '../audio/SoundSystem';
 import {
   getSharedFloorAssets,
   getSharedLightPoolTexture,
-  getSharedPaperGrainBumpTexture
+  getSharedPaperGrainBumpTexture,
+  getSharedWoodAssets
 } from './pbrAssets';
 import { BookMesh } from './BookMesh';
+import { getSharedPineBoughTexture } from './festiveSkinUtils';
 
 export type ReadingTableStage =
   | 'idle'
@@ -48,6 +50,12 @@ const DARK_TABLE_TRIM = new THREE.Color('#5a3e2b');
 const LIGHT_TABLE_TRIM = new THREE.Color('#cfaF8b');
 const DARK_BLOTTER = new THREE.Color('#231e1a');
 const LIGHT_BLOTTER = new THREE.Color('#342c26');
+const DARK_STUDY_WAINSCOT = new THREE.Color('#4a3424');
+const LIGHT_STUDY_WAINSCOT = new THREE.Color('#b69370');
+const DARK_STUDY_WALL = new THREE.Color('#211914');
+const LIGHT_STUDY_WALL = new THREE.Color('#dfd3c1');
+const STUDY_BULB_LIT = new THREE.Color('#ffe3a6');
+const STUDY_BULB_OFF = new THREE.Color('#c2b7a6');
 const LAMP_SHADE_ON = new THREE.Color('#f7d89c');
 const LAMP_SHADE_OFF = new THREE.Color('#e5ddd0');
 const LAMP_BULB_ON = new THREE.Color('#fff5d6');
@@ -657,6 +665,7 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
   stage,
   totalShelves,
   neutralCamZ = 9.94,
+  isFestive = false,
   themeProgressRef,
   controlsRef,
   onFlightToTableComplete,
@@ -667,6 +676,7 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
   stage: ReadingTableStage;
   totalShelves: number;
   neutralCamZ?: number;
+  isFestive?: boolean;
   themeProgressRef: React.MutableRefObject<number>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   controlsRef: React.RefObject<any>;
@@ -676,6 +686,7 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
 }) {
   const studyAssets = useMemo(() => getSharedStudyTableAssets(), []);
   const floorAssets = useMemo(() => getSharedFloorAssets(), []);
+  const woodAssets = useMemo(() => getSharedWoodAssets(), []);
   const paperBump = useMemo(() => getSharedPaperGrainBumpTexture(), []);
   const lightPoolTex = useMemo(() => getSharedLightPoolTexture(), []);
   const lampGeoms = useMemo(() => createTurnedLampGeometries(), []);
@@ -774,6 +785,58 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       depthWrite: false
     });
 
+    const studyWainscotMat = new THREE.MeshStandardMaterial({
+      map: woodAssets.backMap,
+      bumpMap: woodAssets.backBump,
+      bumpScale: 0.024,
+      color: DARK_STUDY_WAINSCOT.clone(),
+      roughness: 0.62,
+      metalness: 0.01
+    });
+
+    const studyUpperWallMat = new THREE.MeshStandardMaterial({
+      bumpMap: paperBump,
+      bumpScale: 0.006,
+      color: DARK_STUDY_WALL.clone(),
+      roughness: 0.86,
+      metalness: 0.01
+    });
+
+    const pineTex = getSharedPineBoughTexture();
+    const festivePineMat = new THREE.MeshStandardMaterial({
+      map: pineTex,
+      bumpMap: pineTex,
+      bumpScale: 0.024,
+      color: '#769f7d',
+      roughness: 0.76,
+      metalness: 0.02
+    });
+
+    const festiveBerryMat = new THREE.MeshPhysicalMaterial({
+      color: '#cc1f28',
+      roughness: 0.16,
+      metalness: 0.06,
+      clearcoat: 0.90
+    });
+
+    const festiveBulbMat = new THREE.MeshStandardMaterial({
+      color: '#ffe3a6',
+      emissive: '#ffd280',
+      emissiveIntensity: 1.75,
+      roughness: 0.24,
+      metalness: 0.08
+    });
+
+    const festiveHaloMat = new THREE.MeshBasicMaterial({
+      map: lightPoolTex,
+      color: '#ffcc78',
+      transparent: true,
+      opacity: 0.56,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide
+    });
+
     return {
       tableWood,
       tableTrim,
@@ -785,6 +848,12 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       lampBulbMat,
       lampPoolMat,
       shadowMat,
+      studyWainscotMat,
+      studyUpperWallMat,
+      festivePineMat,
+      festiveBerryMat,
+      festiveBulbMat,
+      festiveHaloMat,
       dispose: () => {
         tableWood.dispose();
         tableTrim.dispose();
@@ -796,9 +865,15 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
         lampBulbMat.dispose();
         lampPoolMat.dispose();
         shadowMat.dispose();
+        studyWainscotMat.dispose();
+        studyUpperWallMat.dispose();
+        festivePineMat.dispose();
+        festiveBerryMat.dispose();
+        festiveBulbMat.dispose();
+        festiveHaloMat.dispose();
       }
     };
-  }, [studyAssets, floorAssets, lightPoolTex]);
+  }, [studyAssets, floorAssets, woodAssets, paperBump, lightPoolTex]);
 
   useEffect(() => {
     return () => {
@@ -810,6 +885,8 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
   const lampSpotTargetRef = useRef<THREE.Object3D>(null!);
   const lampFillPointRef = useRef<THREE.PointLight>(null!);
   const lampBrassBounceRef = useRef<THREE.PointLight>(null!);
+  const studyWallFillRef = useRef<THREE.PointLight>(null!);
+  const studyBackdropGroupRef = useRef<THREE.Group>(null!);
   const flyingBookWrapRef = useRef<THREE.Group>(null!);
   const tableOpenBookGroupRef = useRef<THREE.Group>(null!);
   const leftOpenWingRef = useRef<THREE.Group>(null!);
@@ -1130,6 +1207,8 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       tableMats.tableWood.color.lerpColors(DARK_TABLE_WOOD, LIGHT_TABLE_WOOD, tp);
       tableMats.tableTrim.color.lerpColors(DARK_TABLE_TRIM, LIGHT_TABLE_TRIM, tp);
       tableMats.blotterMat.color.lerpColors(DARK_BLOTTER, LIGHT_BLOTTER, tp);
+      tableMats.studyWainscotMat.color.lerpColors(DARK_STUDY_WAINSCOT, LIGHT_STUDY_WAINSCOT, tp);
+      tableMats.studyUpperWallMat.color.lerpColors(DARK_STUDY_WALL, LIGHT_STUDY_WALL, tp);
       tableMats.shadowMat.opacity = THREE.MathUtils.lerp(0.66, 0.30, tp);
 
       const lampOnFactor = Math.max(0, 1 - tp * 1.18);
@@ -1138,6 +1217,10 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       tableMats.lampInnerLinerMat.emissiveIntensity = 0.90 * lampOnFactor;
       tableMats.lampBulbMat.color.lerpColors(LAMP_BULB_OFF, LAMP_BULB_ON, lampOnFactor);
       tableMats.lampPoolMat.opacity = 0.48 * lampOnFactor;
+      tableMats.festiveBulbMat.color.lerpColors(STUDY_BULB_OFF, STUDY_BULB_LIT, lampOnFactor);
+      tableMats.festiveBulbMat.emissiveIntensity = 1.75 * lampOnFactor;
+      tableMats.festiveHaloMat.opacity = 0.56 * lampOnFactor;
+      tableMats.festiveHaloMat.visible = tableMats.festiveHaloMat.opacity > 0.01;
 
       if (lampSpotRef.current) {
         lampSpotRef.current.intensity = 6.2 * lampOnFactor;
@@ -1148,6 +1231,13 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       if (lampBrassBounceRef.current) {
         lampBrassBounceRef.current.intensity = 0.95 * lampOnFactor;
       }
+      if (studyWallFillRef.current) {
+        studyWallFillRef.current.intensity = THREE.MathUtils.lerp(2.2, 3.1, tp);
+      }
+    }
+
+    if (studyBackdropGroupRef.current) {
+      studyBackdropGroupRef.current.visible = camera.position.z < 23.2;
     }
 
     // 2. Stage transition bookkeeping (capture exact camera ray so every stage handoff is C1-smooth!)
@@ -1471,9 +1561,199 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
   const legCenterY = floorY + legHeight / 2;
   const tableW = 7.8;
   const tableD = 4.5;
+  const studyWallZ = 24.4;
+  const wainscotH = 3.55;
+
+  const studyRailPineRef = useRef<THREE.InstancedMesh>(null!);
+
+  const studyRailGarland = useMemo(() => {
+    const railY = floorY + wainscotH + 0.06;
+    const zFront = studyWallZ - 0.24;
+    const xStart = -9.6;
+    const xEnd = 9.6;
+    const swags = 4;
+    const pts: THREE.Vector3[] = [];
+    const bulbs: Array<[number, number, number]> = [];
+    const berries: Array<[number, number, number]> = [];
+    const ornaments: Array<[number, number, number]> = [];
+    const sprigMatrices: THREE.Matrix4[] = [];
+    const dummy = new THREE.Object3D();
+    const steps = 64;
+
+    let seed = 44123;
+    const rand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+
+    for (let i = 0; i <= steps; i++) {
+      const u = i / steps;
+      const x = THREE.MathUtils.lerp(xStart, xEnd, u);
+      const localU = u >= 1 ? 0 : (u * swags) % 1;
+      const arch = Math.pow(Math.sin(localU * Math.PI), 0.84);
+      const y = railY - arch * 0.48;
+      const z = zFront - arch * 0.08;
+      pts.push(new THREE.Vector3(x, y, z));
+
+      for (let t = 0; t < 4; t++) {
+        const angle = i * 1.65 + (t * Math.PI) / 2 + rand() * 0.5;
+        const rr = 0.06 + rand() * 0.06;
+        dummy.position.set(
+          x + (rand() - 0.5) * 0.09,
+          y + Math.sin(angle) * rr,
+          z - Math.abs(Math.cos(angle)) * rr * 0.9
+        );
+        dummy.rotation.set(
+          Math.sin(angle) * 0.85,
+          (rand() - 0.5) * 1.1,
+          Math.PI / 2 + (rand() - 0.5) * 0.9
+        );
+        const sc = 0.95 + rand() * 0.45;
+        dummy.scale.set(sc * 0.9, sc * 1.45, sc * 0.9);
+        dummy.updateMatrix();
+        sprigMatrices.push(dummy.matrix.clone());
+      }
+
+      if (i % 4 === 1) {
+        bulbs.push([x, y + (i % 2 === 0 ? 0.07 : -0.06), z - 0.21]);
+      }
+      if (i > 1 && i < steps - 1 && i % 8 === 0) {
+        berries.push([x - 0.055, y + 0.05, z - 0.22]);
+        berries.push([x + 0.055, y + 0.04, z - 0.22]);
+        berries.push([x, y + 0.115, z - 0.22]);
+      }
+      if (i % 16 === 8) {
+        ornaments.push([x, y - 0.13, z - 0.19]);
+      }
+    }
+
+    const curve = new THREE.CatmullRomCurve3(pts);
+    const tubeGeom = new THREE.TubeGeometry(curve, 72, 0.095, 10, false);
+    const sprigGeom = new THREE.ConeGeometry(0.125, 0.34, 7);
+    return { tubeGeom, sprigGeom, sprigMatrices, bulbs, berries, ornaments };
+  }, [floorY]);
+
+  useEffect(() => {
+    if (studyRailPineRef.current) {
+      for (let i = 0; i < studyRailGarland.sprigMatrices.length; i++) {
+        studyRailPineRef.current.setMatrixAt(i, studyRailGarland.sprigMatrices[i]);
+      }
+      studyRailPineRef.current.instanceMatrix.needsUpdate = true;
+    }
+  }, [studyRailGarland, isFestive]);
+
+  useEffect(() => {
+    return () => {
+      studyRailGarland.tubeGeom.dispose();
+      studyRailGarland.sprigGeom.dispose();
+    };
+  }, [studyRailGarland]);
 
   return (
     <group visible={stage !== 'idle'}>
+      {/* =================================================================
+          GROUNDED STUDY ROOM WAINSCOTING WALL & INDIRECT ROOM LIGHT BEHIND THE TABLE
+          Eliminates empty black void behind the table during flight & reading timer!
+          ================================================================= */}
+      <group ref={studyBackdropGroupRef}>
+        <pointLight
+          ref={studyWallFillRef}
+          position={[0, tableTopY + 3.4, TABLE_CENTER_Z + 4.4]}
+          color="#ffe0b5"
+          intensity={2.2}
+          distance={22}
+          decay={1.45}
+        />
+
+        {/* Upper Warm Study Plaster Wall (rotated to face -Z toward the reading table camera!) */}
+        <mesh
+          position={[0, floorY + wainscotH + 6.4, studyWallZ]}
+          rotation={[0, Math.PI, 0]}
+          material={tableMats.studyUpperWallMat}
+        >
+          <planeGeometry args={[38, 12.8]} />
+        </mesh>
+
+        {/* Lower Tongue-and-Groove Hardwood Wainscoting Paneling */}
+        <mesh position={[0, floorY + wainscotH / 2, studyWallZ - 0.04]} material={tableMats.studyWainscotMat}>
+          <boxGeometry args={[38, wainscotH, 0.12]} />
+        </mesh>
+
+        {/* Molded Hardwood Chair-Rail & Baseboard Plinth */}
+        <mesh position={[0, floorY + wainscotH + 0.06, studyWallZ - 0.13]} material={tableMats.tableTrim}>
+          <boxGeometry args={[38, 0.16, 0.24]} />
+        </mesh>
+        <mesh position={[0, floorY + 0.16, studyWallZ - 0.12]} material={tableMats.tableTrim}>
+          <boxGeometry args={[38, 0.32, 0.20]} />
+        </mesh>
+
+        {/* Soft Floor-to-Baseboard Contact Shadow */}
+        <mesh
+          position={[0, floorY + 0.007, studyWallZ - 0.55]}
+          rotation={[-Math.PI / 2, 0, 0]}
+          material={tableMats.shadowMat}
+        >
+          <planeGeometry args={[38, 1.8]} />
+        </mesh>
+
+        {/* Optional Cozy Study-Room Christmas Chair-Rail Garland & Warm Fairy Lights Behind the Table */}
+        {isFestive && (
+          <group>
+            <mesh geometry={studyRailGarland.tubeGeom} material={tableMats.festivePineMat} />
+            <instancedMesh
+              ref={studyRailPineRef}
+              args={[
+                studyRailGarland.sprigGeom,
+                tableMats.festivePineMat,
+                studyRailGarland.sprigMatrices.length
+              ]}
+              frustumCulled={false}
+            />
+            {studyRailGarland.berries.map(([bx, by, bz], idx) => (
+              <mesh key={`sb-${idx}`} position={[bx, by, bz]} material={tableMats.festiveBerryMat}>
+                <sphereGeometry args={[0.065, 10, 10]} />
+              </mesh>
+            ))}
+            {studyRailGarland.ornaments.map(([ox, oy, oz], idx) => (
+              <mesh key={`so-${idx}`} position={[ox, oy, oz]} material={tableMats.brassMat}>
+                <sphereGeometry args={[0.105, 12, 12]} />
+              </mesh>
+            ))}
+            {studyRailGarland.bulbs.map(([lx, ly, lz], idx) => (
+              <React.Fragment key={`sl-${idx}`}>
+                <mesh position={[lx, ly, lz]} scale={[1, 1.25, 1]} material={tableMats.festiveBulbMat}>
+                  <sphereGeometry args={[0.064, 10, 10]} />
+                </mesh>
+                <mesh position={[lx, ly, lz - 0.04]} material={tableMats.festiveHaloMat}>
+                  <planeGeometry args={[0.88, 0.88]} />
+                </mesh>
+              </React.Fragment>
+            ))}
+          </group>
+        )}
+      </group>
+
+      {/* Subtle Holiday Holly & Pine Accent Sprig Beside the Brass Desk Lamp (never near pages!) */}
+      {isFestive && (
+        <group position={[2.82, tableTopY + 0.095, TABLE_CENTER_Z + 0.42]} rotation={[0, -0.5, 0]}>
+          <mesh position={[-0.12, 0.03, 0.02]} rotation={[1.38, 0.2, -0.8]} material={tableMats.festivePineMat}>
+            <coneGeometry args={[0.11, 0.36, 7]} />
+          </mesh>
+          <mesh position={[0.10, 0.03, -0.02]} rotation={[1.42, -0.25, 0.75]} material={tableMats.festivePineMat}>
+            <coneGeometry args={[0.10, 0.34, 7]} />
+          </mesh>
+          <mesh position={[-0.03, 0.065, 0.03]} material={tableMats.festiveBerryMat}>
+            <sphereGeometry args={[0.038, 10, 10]} />
+          </mesh>
+          <mesh position={[0.04, 0.062, 0.02]} material={tableMats.festiveBerryMat}>
+            <sphereGeometry args={[0.036, 10, 10]} />
+          </mesh>
+          <mesh position={[0.0, 0.072, -0.03]} material={tableMats.festiveBerryMat}>
+            <sphereGeometry args={[0.038, 10, 10]} />
+          </mesh>
+        </group>
+      )}
+
       {/* Floor Contact Shadow beneath the 4-legged Study Desk */}
       <mesh
         position={[0, floorY + 0.006, TABLE_CENTER_Z]}
