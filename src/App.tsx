@@ -54,6 +54,11 @@ import {
   type ReadingTableSessionSpec,
   type ReadingTableStage
 } from './scene/ReadingTableDirector';
+import { FestiveHolidaySkin } from './scene/FestiveHolidaySkin';
+import {
+  persistFestiveSkinEnabled,
+  readInitialFestiveSkinEnabled
+} from './scene/festiveSkinUtils';
 
 function toLocalDateKey(ts: number): string {
   const d = new Date(ts);
@@ -76,7 +81,7 @@ function formatChronometerDigits(totalSec: number): string {
   return `${mm}:${ss}`;
 }
 
-const APP_BUILD_VERSION = 'v2.5';
+const APP_BUILD_VERSION = 'v2.6';
 
 function computeExactViewportHeight(): number {
   if (typeof window === 'undefined') return 844;
@@ -295,6 +300,10 @@ function MainShelfApp() {
     if (typeof window === 'undefined') return false;
     return localStorage.getItem('books_tilt_enabled') === '1';
   });
+  // Seasonal Festive Holiday Skin: automatically ON Dec 1 – Jan 7, auto-reverts OFF after Jan 7, with manual Settings switch!
+  const [isFestiveSkin, setIsFestiveSkin] = useState<boolean>(() =>
+    readInitialFestiveSkinEnabled()
+  );
   const [relaxedRows, setRelaxedRows] = useState<Record<number, boolean>>({});
   const themeProgressRef = useRef<number>(0);
   const [isDocHidden, setIsDocHidden] = useState(false);
@@ -855,8 +864,14 @@ function MainShelfApp() {
 
   const adaptiveNeutralShelfCamZ = useMemo(() => {
     const aspect = Math.max(0.32, windowWidth / Math.max(1, windowHeight));
-    return computeAdaptiveShelfFraming(books, bookShelfPositions, totalShelves, aspect).camZ;
-  }, [books, bookShelfPositions, totalShelves, windowWidth, windowHeight]);
+    return computeAdaptiveShelfFraming(
+      books,
+      bookShelfPositions,
+      totalShelves,
+      aspect,
+      isFestiveSkin ? 0.64 : 0.36
+    ).camZ;
+  }, [books, bookShelfPositions, totalShelves, windowWidth, windowHeight, isFestiveSkin]);
 
   const ghostNormPos = useMemo(() => {
     if (!isHoldingPlacingBook || !hoveredPlacement) return null;
@@ -1770,7 +1785,7 @@ function MainShelfApp() {
               transition: 'all 0.16s ease'
             }}
           >
-            <span>🪵</span>
+            <span>{isFestiveSkin ? '🎄' : '🪵'}</span>
             {!isMobile && <span>Shelf</span>}
           </button>
 
@@ -3983,6 +3998,49 @@ function MainShelfApp() {
 
               <div
                 style={{
+                  background: isFestiveSkin
+                    ? 'rgba(164, 58, 48, 0.12)'
+                    : 'rgba(255, 248, 240, 0.04)',
+                  border: isFestiveSkin
+                    ? '1px solid rgba(223, 180, 106, 0.28)'
+                    : '1px solid rgba(255, 248, 240, 0.10)',
+                  borderRadius: 12,
+                  padding: '9px 11px',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center'
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 600 }}>🎄 Festive Skin</div>
+                  <div style={{ fontSize: 10.5, color: '#a39a90' }}>
+                    Lights, snow &amp; bronze tree (auto until Jan 7)
+                  </div>
+                </div>
+                <button
+                  onClick={() => {
+                    audioManager.playButtonHum();
+                    const next = !isFestiveSkin;
+                    setIsFestiveSkin(next);
+                    persistFestiveSkinEnabled(next);
+                  }}
+                  style={{
+                    padding: '3px 9px',
+                    borderRadius: 999,
+                    border: '1px solid rgba(255, 248, 240, 0.18)',
+                    background: isFestiveSkin ? 'rgba(132, 169, 140, 0.28)' : 'transparent',
+                    color: isFestiveSkin ? '#cce3d1' : '#787067',
+                    fontSize: 10.5,
+                    fontWeight: 600,
+                    cursor: 'pointer'
+                  }}
+                >
+                  {isFestiveSkin ? 'ON' : 'OFF'}
+                </button>
+              </div>
+
+              <div
+                style={{
                   background: 'rgba(255, 248, 240, 0.04)',
                   border: '1px solid rgba(255, 248, 240, 0.10)',
                   borderRadius: 12,
@@ -4324,7 +4382,7 @@ function MainShelfApp() {
           <SceneThemeController
             theme={theme}
             themeProgressRef={themeProgressRef}
-            shadowActivityKey={`${books.length}:${totalShelves}:${selectedId ?? 'n'}:${hoveredBookId ?? 'n'}:${highlightedBookId ?? 'n'}:${isHoldingPlacingBook ? `${hoveredPlacement?.row ?? 0}-${hoveredPlacement?.slot ?? 0}` : '0'}:${isDeletingBook ? '1' : '0'}:${isTableActive ? tableStage : '0'}:${isBookOpen ? openPageIndex : 'c'}:${bookTiltEnabled ? 't' : 'f'}:${lampMood}:${theme}`}
+            shadowActivityKey={`${books.length}:${totalShelves}:${selectedId ?? 'n'}:${hoveredBookId ?? 'n'}:${highlightedBookId ?? 'n'}:${isHoldingPlacingBook ? `${hoveredPlacement?.row ?? 0}-${hoveredPlacement?.slot ?? 0}` : '0'}:${isDeletingBook ? '1' : '0'}:${isTableActive ? tableStage : '0'}:${isBookOpen ? openPageIndex : 'c'}:${bookTiltEnabled ? 't' : 'f'}:${isFestiveSkin ? 'xmas' : 'std'}:${lampMood}:${theme}`}
           />
 
           <CameraController
@@ -4339,6 +4397,7 @@ function MainShelfApp() {
             browsedTargetPos={browsedTargetPos}
             isUserInteracting={isUserInteracting}
             isMobile={isMobile}
+            isFestive={isFestiveSkin}
             controlsRef={controlsRef}
           />
 
@@ -4359,6 +4418,14 @@ function MainShelfApp() {
           />
           <ArchitecturalBookcase shelfCount={totalShelves} themeProgressRef={themeProgressRef} />
 
+          {isFestiveSkin && (
+            <FestiveHolidaySkin
+              totalShelves={totalShelves}
+              themeProgressRef={themeProgressRef}
+              isHidden={isTableActive}
+            />
+          )}
+
           {!isSelected &&
             !isHoldingPlacingBook &&
             !isTableActive &&
@@ -4369,6 +4436,7 @@ function MainShelfApp() {
                 shelfRow={be.row}
                 totalShelves={totalShelves}
                 isRelaxedLean={bookTiltEnabled && (relaxedRows[be.row] ?? true)}
+                isFestive={isFestiveSkin}
                 onToggleLean={handleToggleRowLean}
               />
             ))}

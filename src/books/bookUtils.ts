@@ -21,7 +21,8 @@ export function computeAdaptiveShelfFraming(
   books: SavedBook[],
   bookShelfPositions: Map<number, { x: number; row: number }>,
   totalShelves: number,
-  viewportAspect: number
+  viewportAspect: number,
+  bookendRightSpan = 0.36
 ): AdaptiveShelfFraming {
   if (books.length === 0) {
     return { camX: 0, camY: 0.15, camZ: DEFINITIVE_SHELF_Z, lookX: 0, lookY: 0 };
@@ -57,9 +58,9 @@ export function computeAdaptiveShelfFraming(
     return { camX: 0, camY: 0.15, camZ: DEFINITIVE_SHELF_Z, lookX: 0, lookY: 0 };
   }
 
-  // Include room for the sculpted brass bookend sitting to the right of populated rows
+  // Include room for the sculpted brass or festive bronze Christmas tree bookend sitting to the right of populated rows
   for (const rRight of rowMaxX.values()) {
-    maxX = Math.max(maxX, Math.min(SHELF_WIDTH / 2 - 0.05, rRight + 0.36));
+    maxX = Math.max(maxX, Math.min(SHELF_WIDTH / 2 - 0.05, rRight + bookendRightSpan));
   }
 
   const safeAspect = Math.max(0.32, viewportAspect || 1);

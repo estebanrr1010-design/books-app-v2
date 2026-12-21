@@ -19,6 +19,7 @@ import {
   getSharedWoodAssets
 } from './pbrAssets';
 import { audioManager } from '../audio/SoundSystem';
+import { BronzeChristmasTreeBookend } from './FestiveHolidaySkin';
 
 export type LampMood = 'warm' | 'bright' | 'candle';
 
@@ -131,6 +132,7 @@ export function CameraController({
   browsedTargetPos,
   isUserInteracting,
   isMobile,
+  isFestive = false,
   controlsRef
 }: {
   isSelected: boolean;
@@ -144,6 +146,7 @@ export function CameraController({
   browsedTargetPos: { x: number; y: number } | null;
   isUserInteracting: React.MutableRefObject<boolean>;
   isMobile: boolean;
+  isFestive?: boolean;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   controlsRef: React.RefObject<any>;
 }) {
@@ -243,8 +246,15 @@ export function CameraController({
   const viewportAspect = size.width / Math.max(1, size.height);
 
   const adaptiveNeutral = useMemo(
-    () => computeAdaptiveShelfFraming(books, bookShelfPositions, totalShelves, viewportAspect),
-    [books, bookShelfPositions, totalShelves, viewportAspect]
+    () =>
+      computeAdaptiveShelfFraming(
+        books,
+        bookShelfPositions,
+        totalShelves,
+        viewportAspect,
+        isFestive ? 0.64 : 0.36
+      ),
+    [books, bookShelfPositions, totalShelves, viewportAspect, isFestive]
   );
 
   const wasPickingPosition = useRef(false);
@@ -752,12 +762,14 @@ export const ShelfBookend = React.memo(function ShelfBookend({
   shelfRow,
   totalShelves,
   isRelaxedLean,
+  isFestive = false,
   onToggleLean
 }: {
   x: number;
   shelfRow: number;
   totalShelves: number;
   isRelaxedLean: boolean;
+  isFestive?: boolean;
   onToggleLean: (row: number) => void;
 }) {
   const groupRef = useRef<THREE.Group>(null!);
@@ -820,18 +832,24 @@ export const ShelfBookend = React.memo(function ShelfBookend({
         onToggleLean(shelfRow);
       }}
     >
-      {/* Stone Base Plinth */}
-      <mesh position={[0.14, 0.035, 0]} material={baseMat} castShadow receiveShadow>
-        <boxGeometry args={[0.32, 0.07, 1.15]} />
-      </mesh>
-      {/* Vertical Brass Fin */}
-      <mesh position={[0.015, 0.48, 0]} material={brassMat} castShadow receiveShadow>
-        <boxGeometry args={[0.042, 0.92, 0.95]} />
-      </mesh>
-      {/* Decorative Brass Arch Sphere */}
-      <mesh position={[0.17, 0.23, 0]} material={brassMat} castShadow>
-        <sphereGeometry args={[0.16, 20, 20]} />
-      </mesh>
+      {isFestive ? (
+        <BronzeChristmasTreeBookend baseMat={baseMat} />
+      ) : (
+        <>
+          {/* Stone Base Plinth */}
+          <mesh position={[0.14, 0.035, 0]} material={baseMat} castShadow receiveShadow>
+            <boxGeometry args={[0.32, 0.07, 1.15]} />
+          </mesh>
+          {/* Vertical Brass Fin */}
+          <mesh position={[0.015, 0.48, 0]} material={brassMat} castShadow receiveShadow>
+            <boxGeometry args={[0.042, 0.92, 0.95]} />
+          </mesh>
+          {/* Decorative Brass Arch Sphere */}
+          <mesh position={[0.17, 0.23, 0]} material={brassMat} castShadow>
+            <sphereGeometry args={[0.16, 20, 20]} />
+          </mesh>
+        </>
+      )}
     </group>
   );
 });
