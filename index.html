@@ -26,14 +26,42 @@
 
     <script>
       (function () {
-        function computeShelfViewportHeight() {
-          var innerH = window.innerHeight || document.documentElement.clientHeight || 844;
-          var innerW = window.innerWidth || document.documentElement.clientWidth || 390;
+        var ua = (window.navigator && window.navigator.userAgent) || '';
+        var isAndroid = /Android/i.test(ua);
+        var isIOS =
+          !isAndroid &&
+          (/iPad|iPhone|iPod/.test(ua) ||
+            (window.navigator &&
+              window.navigator.platform === 'MacIntel' &&
+              window.navigator.maxTouchPoints > 1) ||
+            window.navigator.standalone === true);
+
+        // On Android, omit viewport-fit=cover so Android 15/16 Edge-to-Edge never draws bottom buttons
+        // underneath the system 3-button / gesture navigation bar; keep viewport-fit=cover intact on iOS!
+        if (isAndroid) {
+          var vpMeta = document.querySelector('meta[name="viewport"]');
+          if (vpMeta) {
+            vpMeta.setAttribute(
+              'content',
+              'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no'
+            );
+          }
+        }
+
+        function isIOSStandaloneMode() {
           var isStandalone =
             (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
             window.navigator.standalone === true;
+          return isIOS && isStandalone;
+        }
 
-          if (isStandalone && window.screen) {
+        function computeShelfViewportHeight() {
+          var innerH = window.innerHeight || document.documentElement.clientHeight || 844;
+          var innerW = window.innerWidth || document.documentElement.clientWidth || 390;
+
+          // ONLY apply fullLogicalH screen.height override on iOS standalone (never on Android, where
+          // screen.height includes Android's opaque top status bar + bottom navigation bar!)
+          if (isIOSStandaloneMode() && window.screen) {
             var scrW = window.screen.width || 0;
             var scrH = window.screen.height || 0;
             var isLandscape = innerW > innerH;
@@ -42,18 +70,43 @@
               return fullLogicalH;
             }
           }
-          return innerH;
+
+          var visibleH = innerH;
+          var clientH = (document.documentElement && document.documentElement.clientHeight) || 0;
+          if (!isIOS && clientH > 200 && clientH < visibleH) {
+            visibleH = clientH;
+          }
+          var vv = window.visualViewport;
+          if (!isIOS && vv && (!vv.scale || vv.scale <= 1.05)) {
+            var vvH = Math.round(vv.height);
+            if (vvH > 200 && vvH < visibleH && innerH - vvH <= 160) {
+              visibleH = vvH;
+            }
+          }
+          return visibleH;
         }
 
         function syncShelfViewportHeight() {
           var activeTag = document.activeElement && document.activeElement.tagName;
           if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
+          var iosStandalone = isIOSStandaloneMode();
           var h = computeShelfViewportHeight();
           document.documentElement.style.setProperty('--app-height', h + 'px');
-          document.documentElement.style.height = h + 'px';
-          if (document.body) document.body.style.height = h + 'px';
-          var rootEl = document.getElementById('root');
-          if (rootEl) rootEl.style.height = h + 'px';
+
+          if (iosStandalone) {
+            document.documentElement.classList.add('ios-standalone');
+            document.documentElement.style.height = h + 'px';
+            if (document.body) document.body.style.height = h + 'px';
+            var rootEl = document.getElementById('root');
+            if (rootEl) rootEl.style.height = h + 'px';
+          } else {
+            document.documentElement.classList.remove('ios-standalone');
+            document.documentElement.style.height = '';
+            if (document.body) document.body.style.height = '';
+            var rootNormal = document.getElementById('root');
+            if (rootNormal) rootNormal.style.height = '';
+          }
+
           if (window.scrollY !== 0 || window.scrollX !== 0) {
             window.scrollTo(0, 0);
           }
@@ -66,6 +119,10 @@
           setTimeout(syncShelfViewportHeight, 350);
         });
         window.addEventListener('resize', syncShelfViewportHeight);
+        if (window.visualViewport) {
+          window.visualViewport.addEventListener('resize', syncShelfViewportHeight);
+          window.visualViewport.addEventListener('scroll', syncShelfViewportHeight);
+        }
         window.addEventListener('orientationchange', function () {
           syncShelfViewportHeight();
           setTimeout(syncShelfViewportHeight, 150);
@@ -78,6 +135,7 @@
       :root {
         --font-ui: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
         --app-height: 100dvh;
+        --vv-bottom-offset: 0px;
       }
       * {
         box-sizing: border-box;
@@ -86,10 +144,13 @@
         -moz-osx-font-smoothing: grayscale;
       }
       html, body {
-        position: relative;
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
         width: 100%;
-        height: var(--app-height, 100dvh);
-        min-height: var(--app-height, 100dvh);
+        height: 100%;
         margin: 0;
         padding: 0;
         overflow: hidden;
@@ -101,20 +162,36 @@
         -webkit-touch-callout: none;
       }
       #root {
-        position: relative;
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
         width: 100%;
-        height: var(--app-height, 100dvh);
-        min-height: var(--app-height, 100dvh);
+        height: 100%;
         margin: 0;
         padding: 0;
         overflow: hidden;
+      }
+      html.ios-standalone,
+      html.ios-standalone body,
+      html.ios-standalone #root {
+        position: relative;
+        top: auto;
+        left: auto;
+        right: auto;
+        bottom: auto;
+        height: var(--app-height, 100dvh);
+        min-height: var(--app-height, 100dvh);
       }
       #initial-loader {
         position: absolute;
         top: 0;
         left: 0;
+        right: 0;
+        bottom: 0;
         width: 100%;
-        height: var(--app-height, 100dvh);
+        height: 100%;
         background: #0e0b09;
         display: flex;
         flex-direction: column;

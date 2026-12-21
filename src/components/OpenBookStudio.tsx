@@ -455,7 +455,9 @@ export function OpenBookStudio({
         left: isMobile ? 12 : 'auto',
         right: isMobile ? 12 : 28,
         top: isMobile ? 'auto' : '50%',
-        bottom: isMobile ? 'calc(env(safe-area-inset-bottom, 12px) + 12px)' : 'auto',
+        bottom: isMobile
+          ? 'calc(env(safe-area-inset-bottom, 12px) + var(--vv-bottom-offset, 0px) + 12px)'
+          : 'auto',
         transform: isMobile ? 'none' : 'translateY(-50%)',
         width: isMobile ? 'calc(100vw - 24px)' : 374,
         maxHeight: isMobile ? '44vh' : '78vh',

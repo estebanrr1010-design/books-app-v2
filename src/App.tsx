@@ -82,23 +82,38 @@ function formatChronometerDigits(totalSec: number): string {
   return `${mm}:${ss}`;
 }
 
-const APP_BUILD_VERSION = 'v2.7.4';
+const APP_BUILD_VERSION = 'v2.7.5';
+
+function detectIsIOSDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  const ua = window.navigator?.userAgent || '';
+  if (/Android/i.test(ua)) return false;
+  return (
+    /iPad|iPhone|iPod/.test(ua) ||
+    (window.navigator?.platform === 'MacIntel' && window.navigator?.maxTouchPoints > 1) ||
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (window.navigator as any)?.standalone === true
+  );
+}
+
+function detectIsIOSStandalone(): boolean {
+  if (typeof window === 'undefined' || !detectIsIOSDevice()) return false;
+  return (
+    window.matchMedia?.('(display-mode: standalone)').matches === true ||
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (window.navigator as any)?.standalone === true
+  );
+}
 
 function computeExactViewportHeight(): number {
   if (typeof window === 'undefined') return 844;
   const innerH = window.innerHeight || document.documentElement.clientHeight || 844;
   const innerW = window.innerWidth || document.documentElement.clientWidth || 390;
 
-  // In iOS Home Screen standalone mode with viewport-fit=cover, WebKit intermittently reports
-  // innerHeight 59pt short (793 instead of 852 = screen.height - safe-area-inset-top) on reload/launch,
-  // and CSS height:100% / position:fixed ALWAYS uses 793pt. Using the full logical screen height (852pt)
-  // whenever standalone innerH is within 120pt of screen height eliminates the 59pt bottom black bar!
-  const isStandalone =
-    window.matchMedia?.('(display-mode: standalone)').matches === true ||
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (window.navigator as any)?.standalone === true;
-
-  if (isStandalone && window.screen) {
+  // ONLY on iOS Home Screen standalone mode: WebKit intermittently reports innerHeight 59pt short
+  // (793 instead of 852 = screen.height - safe-area-inset-top) on reload/launch. Never apply this on
+  // Android standalone, where window.screen.height includes Android's opaque top status & bottom nav bars!
+  if (detectIsIOSStandalone() && window.screen) {
     const scrW = window.screen.width || 0;
     const scrH = window.screen.height || 0;
     const isLandscape = innerW > innerH;
@@ -108,7 +123,22 @@ function computeExactViewportHeight(): number {
     }
   }
 
-  return innerH;
+  const isIOS = detectIsIOSDevice();
+  let visibleH = innerH;
+  const clientH = document.documentElement?.clientHeight || 0;
+  if (!isIOS && clientH > 200 && clientH < visibleH) {
+    visibleH = clientH;
+  }
+  const vv = window.visualViewport;
+  if (!isIOS && vv && (!vv.scale || vv.scale <= 1.05)) {
+    const vvH = Math.round(vv.height);
+    // Ignore soft-keyboard shrink (> 160px drop), but honor Android browser/OS bar insets (<= 160px)
+    if (vvH > 200 && vvH < visibleH && innerH - vvH <= 160) {
+      visibleH = vvH;
+    }
+  }
+
+  return visibleH;
 }
 
 type AppTab = 'shelf' | 'shelves' | 'reading-room';
@@ -601,7 +631,7 @@ function MainShelfApp() {
 
       if (resBase && resBase.ok) {
         if (typeof window !== 'undefined' && 'caches' in window) {
-          const shellCache = await window.caches.open('shelf-nav-shell-v1');
+          const shellCache = await window.caches.open('shelf-nav-shell-v2');
           await shellCache.put(baseDir, resBase.clone()).catch(() => {});
         }
         const htmlText = await resBase.text().catch(() => '');
@@ -629,6 +659,8 @@ function MainShelfApp() {
   }, []);
 
   const shellRef = useRef<HTMLDivElement>(null);
+  const isIOSDevice = useMemo(() => detectIsIOSDevice(), []);
+  const isIOSStandalone = useMemo(() => detectIsIOSStandalone(), []);
   const [windowWidth, setWindowWidth] = useState(
     typeof window !== 'undefined' ? window.innerWidth : 1200
   );
@@ -654,15 +686,56 @@ function MainShelfApp() {
       const activeTag = document.activeElement?.tagName;
       if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
 
-      const exactW = window.innerWidth || document.documentElement.clientWidth || 1200;
-      const exactH = computeExactViewportHeight();
+      const iosStandalone = detectIsIOSStandalone();
+      const iosDevice = detectIsIOSDevice();
+      const shellRect = !iosStandalone ? shellRef.current?.getBoundingClientRect() : null;
+      const exactW = Math.round(
+        (shellRect && shellRect.width > 100 ? shellRect.width : 0) ||
+          window.innerWidth ||
+          document.documentElement.clientWidth ||
+          1200
+      );
+      const measuredH = computeExactViewportHeight();
+      const exactH =
+        !iosStandalone && shellRect && shellRect.height > 200
+          ? Math.round(Math.min(shellRect.height, measuredH))
+          : measuredH;
+
       setWindowWidth(exactW);
       setWindowHeight(exactH);
       document.documentElement.style.setProperty('--app-height', `${exactH}px`);
-      document.documentElement.style.height = `${exactH}px`;
-      document.body.style.height = `${exactH}px`;
-      const rootEl = document.getElementById('root');
-      if (rootEl) rootEl.style.height = `${exactH}px`;
+
+      // If an Android browser overlays a floating bottom toolbar without shrinking position:fixed inset:0,
+      // lift bottom controls cleanly above that bar via --vv-bottom-offset!
+      let vvBottomOverlap = 0;
+      const vv = window.visualViewport;
+      if (!iosDevice && vv && (!vv.scale || vv.scale <= 1.05)) {
+        const containerH =
+          (shellRect && shellRect.height > 200 ? shellRect.height : 0) ||
+          window.innerHeight ||
+          exactH;
+        const visibleBottom = Math.round(vv.height + (vv.offsetTop || 0));
+        const diff = Math.round(containerH - visibleBottom);
+        if (diff > 0 && diff <= 150) {
+          vvBottomOverlap = diff;
+        }
+      }
+      document.documentElement.style.setProperty('--vv-bottom-offset', `${vvBottomOverlap}px`);
+
+      if (iosStandalone) {
+        document.documentElement.classList.add('ios-standalone');
+        document.documentElement.style.height = `${exactH}px`;
+        document.body.style.height = `${exactH}px`;
+        const rootEl = document.getElementById('root');
+        if (rootEl) rootEl.style.height = `${exactH}px`;
+      } else {
+        document.documentElement.classList.remove('ios-standalone');
+        document.documentElement.style.height = '';
+        document.body.style.height = '';
+        const rootEl = document.getElementById('root');
+        if (rootEl) rootEl.style.height = '';
+      }
+
       if (window.scrollY !== 0 || window.scrollX !== 0) {
         window.scrollTo(0, 0);
       }
@@ -671,6 +744,14 @@ function MainShelfApp() {
     syncViewportMetrics();
     const t1 = window.setTimeout(syncViewportMetrics, 100);
     const t2 = window.setTimeout(syncViewportMetrics, 350);
+
+    let ro: ResizeObserver | null = null;
+    if (!detectIsIOSStandalone() && typeof ResizeObserver !== 'undefined' && shellRef.current) {
+      ro = new ResizeObserver(() => {
+        syncViewportMetrics();
+      });
+      ro.observe(shellRef.current);
+    }
 
     const onOrientation = () => {
       syncViewportMetrics();
@@ -682,14 +763,19 @@ function MainShelfApp() {
     };
 
     window.addEventListener('resize', syncViewportMetrics);
+    window.visualViewport?.addEventListener('resize', syncViewportMetrics);
+    window.visualViewport?.addEventListener('scroll', syncViewportMetrics);
     window.addEventListener('orientationchange', onOrientation);
     window.addEventListener('pageshow', syncViewportMetrics);
     window.addEventListener('focusout', syncViewportMetrics);
     window.addEventListener('scroll', onScrollGuard, { passive: true });
     return () => {
+      ro?.disconnect();
       window.clearTimeout(t1);
       window.clearTimeout(t2);
       window.removeEventListener('resize', syncViewportMetrics);
+      window.visualViewport?.removeEventListener('resize', syncViewportMetrics);
+      window.visualViewport?.removeEventListener('scroll', syncViewportMetrics);
       window.removeEventListener('orientationchange', onOrientation);
       window.removeEventListener('pageshow', syncViewportMetrics);
       window.removeEventListener('focusout', syncViewportMetrics);
@@ -1511,6 +1597,7 @@ function MainShelfApp() {
     borderRadius: '50%',
     background: uiPillBg,
     backdropFilter: 'blur(30px) saturate(210%)',
+    WebkitBackdropFilter: 'blur(30px) saturate(210%)',
     border: uiPillBorder,
     boxShadow: uiPillShadow,
     color: '#ffffff',
@@ -1521,6 +1608,13 @@ function MainShelfApp() {
     transition: 'all 0.22s ease',
     padding: 0
   };
+
+  // Preserves the exact byte-for-byte iOS safe-area calculation while lifting Android controls
+  // cleanly above any floating visualViewport / gesture bar!
+  const mobileBottomInset = (extraPx: number) =>
+    isIOSDevice
+      ? `calc(env(safe-area-inset-bottom, 16px) + ${extraPx}px)`
+      : `calc(env(safe-area-inset-bottom, 0px) + var(--vv-bottom-offset, 0px) + ${extraPx + 4}px)`;
 
   const safeOpenIdx =
     activeBookEntries.length > 0 ? Math.min(openPageIndex, activeBookEntries.length - 1) : 0;
@@ -1561,13 +1655,20 @@ function MainShelfApp() {
       onPointerMove={handlePointerMove}
       onTouchMove={handleTouchMove}
       style={{
-        position: 'absolute',
+        position: isIOSStandalone ? 'absolute' : 'fixed',
         top: 0,
         left: 0,
         right: 0,
+        ...(isIOSStandalone
+          ? {
+              height: `${windowHeight}px`,
+              minHeight: 'var(--app-height, 100dvh)'
+            }
+          : {
+              bottom: 0,
+              height: '100%'
+            }),
         width: '100%',
-        height: `${windowHeight}px`,
-        minHeight: 'var(--app-height, 100dvh)',
         margin: 0,
         padding: 0,
         background: isLight ? '#e3d8c7' : '#0e0b09',
@@ -1579,10 +1680,13 @@ function MainShelfApp() {
     >
       <style>{`
         html, body {
-          position: relative;
+          position: fixed;
+          top: 0;
+          left: 0;
+          right: 0;
+          bottom: 0;
           width: 100%;
-          height: var(--app-height, 100dvh);
-          min-height: var(--app-height, 100dvh);
+          height: 100%;
           margin: 0;
           padding: 0;
           overflow: hidden;
@@ -1592,14 +1696,28 @@ function MainShelfApp() {
           user-select: none;
         }
         #root {
-          position: relative;
+          position: fixed;
+          top: 0;
+          left: 0;
+          right: 0;
+          bottom: 0;
           width: 100%;
-          height: var(--app-height, 100dvh);
-          min-height: var(--app-height, 100dvh);
+          height: 100%;
           margin: 0;
           padding: 0;
           overflow: hidden;
           background-color: ${isLight ? '#e3d8c7' : '#0e0b09'};
+        }
+        html.ios-standalone,
+        html.ios-standalone body,
+        html.ios-standalone #root {
+          position: relative;
+          top: auto;
+          left: auto;
+          right: auto;
+          bottom: auto;
+          height: var(--app-height, 100dvh);
+          min-height: var(--app-height, 100dvh);
         }
         .seamless-glass-scroll {
           scrollbar-width: thin;
@@ -1646,8 +1764,8 @@ function MainShelfApp() {
             top: 0,
             left: 0,
             right: 0,
+            ...(isIOSStandalone ? { height: `${windowHeight}px` } : { bottom: 0, height: '100%' }),
             width: '100%',
-            height: `${windowHeight}px`,
             background: '#0e0b09',
             display: 'flex',
             flexDirection: 'column',
@@ -2155,7 +2273,7 @@ function MainShelfApp() {
             <div
               style={{
                 position: 'absolute',
-                bottom: isMobile ? 'calc(env(safe-area-inset-bottom, 16px) + 84px)' : 96,
+                bottom: isMobile ? mobileBottomInset(84) : 96,
                 left: '50%',
                 transform: 'translateX(-50%)',
                 zIndex: 85
@@ -2264,7 +2382,7 @@ function MainShelfApp() {
             <div
               style={{
                 position: 'absolute',
-                bottom: isMobile ? 'calc(env(safe-area-inset-bottom, 16px) + 16px)' : 26,
+                bottom: isMobile ? mobileBottomInset(16) : 26,
                 left: '50%',
                 transform: 'translateX(-50%)',
                 display: 'flex',
@@ -2363,7 +2481,7 @@ function MainShelfApp() {
             <div
               style={{
                 position: 'absolute',
-                bottom: isMobile ? 'calc(env(safe-area-inset-bottom, 16px) + 16px)' : 34,
+                bottom: isMobile ? mobileBottomInset(16) : 34,
                 left: '50%',
                 transform: 'translateX(-50%)',
                 display: 'flex',
@@ -2527,7 +2645,7 @@ function MainShelfApp() {
                   width: 52,
                   height: 52,
                   position: 'absolute',
-                  bottom: isMobile ? 'calc(env(safe-area-inset-bottom, 16px) + 17px)' : 33,
+                  bottom: isMobile ? mobileBottomInset(17) : 33,
                   left: isMobile ? 16 : 34,
                   background: isFlipped ? 'rgba(54, 48, 42, 0.95)' : uiPillBg,
                   border: isFlipped
@@ -2554,7 +2672,7 @@ function MainShelfApp() {
               <div
                 style={{
                   position: 'absolute',
-                  bottom: isMobile ? 'calc(env(safe-area-inset-bottom, 16px) + 16px)' : 32,
+                  bottom: isMobile ? mobileBottomInset(16) : 32,
                   left: '50%',
                   transform: 'translateX(-50%)',
                   display: 'flex',
@@ -2656,7 +2774,7 @@ function MainShelfApp() {
                   width: 52,
                   height: 52,
                   position: 'absolute',
-                  bottom: isMobile ? 'calc(env(safe-area-inset-bottom, 16px) + 17px)' : 33,
+                  bottom: isMobile ? mobileBottomInset(17) : 33,
                   right: isMobile ? 16 : 34,
                   background: isActionMenuOpen ? 'rgba(54, 48, 42, 0.95)' : uiPillBg,
                   border: isActionMenuOpen
@@ -2700,7 +2818,7 @@ function MainShelfApp() {
                   onPointerDown={(e) => e.stopPropagation()}
                   style={{
                     position: 'absolute',
-                    bottom: isMobile ? 'calc(env(safe-area-inset-bottom, 16px) + 78px)' : 96,
+                    bottom: isMobile ? mobileBottomInset(78) : 96,
                     right: isMobile ? 16 : 34,
                     width: 220,
                     background: 'rgba(22, 19, 17, 0.96)',
@@ -2873,7 +2991,7 @@ function MainShelfApp() {
                   left: isMobile ? 12 : 'auto',
                   right: isMobile ? 12 : 28,
                   top: isMobile ? 'auto' : '50%',
-                  bottom: isMobile ? 'calc(env(safe-area-inset-bottom, 16px) + 82px)' : 'auto',
+                  bottom: isMobile ? mobileBottomInset(82) : 'auto',
                   transform: isMobile ? 'none' : 'translateY(-50%)',
                   width: isMobile ? 'calc(100% - 24px)' : 342,
                   maxHeight: isMobile ? '33vh' : '70vh',
@@ -3142,7 +3260,7 @@ function MainShelfApp() {
           style={{
             ...glossyRoundBtnStyle,
             position: 'absolute',
-            bottom: isMobile ? 'calc(env(safe-area-inset-bottom, 16px) + 18px)' : 32,
+            bottom: isMobile ? mobileBottomInset(18) : 32,
             left: '50%',
             transform: 'translateX(-50%)',
             width: 46,
@@ -3644,7 +3762,7 @@ function MainShelfApp() {
               <div
                 style={{
                   position: 'absolute',
-                  bottom: 'calc(env(safe-area-inset-bottom, 16px) + 18px)',
+                  bottom: mobileBottomInset(18),
                   left: '50%',
                   transform: 'translateX(-50%)',
                   display: 'flex',
@@ -4029,7 +4147,7 @@ function MainShelfApp() {
             style={{
               ...glossyRoundBtnStyle,
               position: 'absolute',
-              bottom: isMobile ? 'calc(env(safe-area-inset-bottom, 16px) + 16px)' : 34,
+              bottom: isMobile ? mobileBottomInset(16) : 34,
               left: isMobile ? 16 : 32,
               zIndex: 55
             }}
@@ -4077,7 +4195,7 @@ function MainShelfApp() {
               onTouchStart={(e) => e.stopPropagation()}
               style={{
                 position: 'absolute',
-                bottom: isMobile ? 'calc(env(safe-area-inset-bottom, 16px) + 76px)' : 94,
+                bottom: isMobile ? mobileBottomInset(76) : 94,
                 right: isMobile ? 16 : 32,
                 width: isMobile ? 'calc(100% - 32px)' : 290,
                 maxWidth: 300,
@@ -4426,7 +4544,7 @@ function MainShelfApp() {
             style={{
               ...glossyRoundBtnStyle,
               position: 'absolute',
-              bottom: isMobile ? 'calc(env(safe-area-inset-bottom, 16px) + 16px)' : 34,
+              bottom: isMobile ? mobileBottomInset(16) : 34,
               right: isMobile ? 16 : 32,
               background: isSettingsOpen ? 'rgba(54, 48, 42, 0.95)' : uiPillBg,
               border: isSettingsOpen ? '1.5px solid rgba(255, 255, 255, 0.85)' : uiPillBorder,
@@ -4461,8 +4579,9 @@ function MainShelfApp() {
           top: 0,
           left: 0,
           right: 0,
+          ...(isIOSStandalone ? { height: `${windowHeight}px` } : { bottom: 0, height: '100%' }),
           width: '100%',
-          height: `${windowHeight}px`,
+          zIndex: 1,
           visibility: activeTab === 'shelf' ? 'visible' : 'hidden',
           pointerEvents: activeTab === 'shelf' ? 'auto' : 'none'
         }}
