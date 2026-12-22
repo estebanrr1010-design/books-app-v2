@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'shelf-nav-shell-v10';
+const SHELL_CACHE = 'shelf-nav-shell-v11';
 
 self.addEventListener('install', () => {
   self.skipWaiting();

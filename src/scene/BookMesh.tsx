@@ -17,6 +17,7 @@ import {
   getSharedClothBumpTexture,
   getSharedLeatherBumpTexture,
   getSharedPaperGrainBumpTexture,
+  getSharedNeutralCoverPlaceholder,
   createPublisherSpinePBR,
   createPublisherFrontCoverTexture,
   createPublisherBackCoverTexture,
@@ -24,6 +25,7 @@ import {
   persistentCoverTexCache,
   persistentSpineTexCache
 } from './pbrAssets';
+import { getGlobalActiveQualityTier } from './devicePerformance';
 
 const VEC_ONE = new THREE.Vector3(1, 1, 1);
 const VEC_TINY = new THREE.Vector3(0.01, 0.01, 0.01);
@@ -32,7 +34,7 @@ const SCRATCH_TARGET = new THREE.Vector3();
 const SCRATCH_SCALE = new THREE.Vector3();
 
 function createPaperbackGeometry(thickness: number, height: number, depth: number) {
-  const geom = new THREE.BoxGeometry(thickness, height, depth, 18, 1, 18);
+  const geom = new THREE.BoxGeometry(thickness, height, depth, 10, 1, 8);
   const pos = geom.attributes.position;
   const halfX = thickness / 2;
   const halfZ = depth / 2;
@@ -72,7 +74,7 @@ function createPaperbackGeometry(thickness: number, height: number, depth: numbe
 }
 
 function createHardcoverSpineGeometry(thickness: number, jacketHeight: number, spineThick: number) {
-  const geom = new THREE.BoxGeometry(thickness, jacketHeight, spineThick, 18, 1, 3);
+  const geom = new THREE.BoxGeometry(thickness, jacketHeight, spineThick, 10, 1, 1);
   const pos = geom.attributes.position;
   const halfX = thickness / 2;
 
@@ -173,6 +175,7 @@ export interface BookMeshProps {
   isMobile: boolean;
   hasSelection: boolean;
   keepShelfVisibleOnSelect?: boolean;
+  shadowsEnabled?: boolean;
   livePosesRef?: React.MutableRefObject<Map<number, LiveBookPose>>;
   placementMode: 'glide' | 'dpad';
   ghostNormPos: { x: number; y: number } | null;
@@ -207,6 +210,7 @@ export const BookMesh = React.memo(function BookMesh({
   isMobile,
   hasSelection,
   keepShelfVisibleOnSelect = false,
+  shadowsEnabled = true,
   livePosesRef,
   placementMode,
   ghostNormPos,
@@ -363,23 +367,13 @@ export const BookMesh = React.memo(function BookMesh({
       depthWrite: true
     });
 
-    const spinePBR = createPublisherSpinePBR(
-      book.title,
-      book.author,
-      activeBaseColor,
-      thickness,
-      isHardcover,
-      foilStyle
-    );
-    ownedTextures.push(spinePBR.map, spinePBR.metalnessMap, spinePBR.bumpMap);
-
     let spineMat: THREE.MeshStandardMaterial;
     if (book.spineUrl) {
       const cachedSpineTex = persistentSpineTexCache.get(book.spineUrl) || null;
-      // Always initialize map to cachedSpineTex or spinePBR.map so spine NEVER renders white!
+      // Bind cached spine texture immediately, or lightweight placeholder tinted to base color while loading (0 wasted 1536px canvases!)
       spineMat = new THREE.MeshStandardMaterial({
-        map: cachedSpineTex || spinePBR.map,
-        color: '#ffffff',
+        map: cachedSpineTex || getSharedNeutralCoverPlaceholder(),
+        color: cachedSpineTex ? '#ffffff' : activeBaseColor,
         bumpMap: surfaceBump,
         bumpScale: surfaceBumpScale * 0.6,
         metalness: 0.03,
@@ -388,6 +382,15 @@ export const BookMesh = React.memo(function BookMesh({
         depthWrite: true
       });
     } else {
+      const spinePBR = createPublisherSpinePBR(
+        book.title,
+        book.author,
+        activeBaseColor,
+        thickness,
+        isHardcover,
+        foilStyle
+      );
+      ownedTextures.push(spinePBR.map, spinePBR.metalnessMap, spinePBR.bumpMap);
       spineMat = new THREE.MeshStandardMaterial({
         map: spinePBR.map,
         metalnessMap: spinePBR.metalnessMap,
@@ -400,18 +403,9 @@ export const BookMesh = React.memo(function BookMesh({
       });
     }
 
-    const backTex = createPublisherBackCoverTexture(
-      book.title,
-      book.author,
-      book.review || 'No synopsis provided.',
-      book.isbn,
-      activeBaseColor,
-      foilStyle
-    );
-    ownedTextures.push(backTex);
-
+    // Back cover sits hidden against neighboring books on the shelf — defer 640x896 synopsis/barcode canvas until selected!
     const backCoverMat = new THREE.MeshStandardMaterial({
-      map: backTex,
+      color: new THREE.Color(activeBaseColor).multiplyScalar(0.84),
       bumpMap: surfaceBump,
       bumpScale: surfaceBumpScale,
       roughness: bindingRoughness,
@@ -421,23 +415,43 @@ export const BookMesh = React.memo(function BookMesh({
     });
 
     const upgradedUrl = book.coverUrl ? upgradeBookCoverUrl(book.coverUrl) : '';
+    const instantCoverSrc = getInstantCoverSrc({
+      coverDataUrl: book.coverDataUrl,
+      coverUrl: book.coverUrl
+    });
     const cachedCoverTex =
       (upgradedUrl && persistentCoverTexCache.get(upgradedUrl)) ||
+      (instantCoverSrc && persistentCoverTexCache.get(instantCoverSrc)) ||
       (book.coverDataUrl && persistentCoverTexCache.get(book.coverDataUrl)) ||
       (book.coverUrl && persistentCoverTexCache.get(book.coverUrl)) ||
       null;
 
-    const fallbackFrontTex = createPublisherFrontCoverTexture(
-      book.title,
-      book.author,
-      activeBaseColor,
-      foilStyle
+    const hasValidCoverSource = Boolean(
+      book.coverDataUrl || (book.coverUrl && !isKnownInvalidCoverUrl(book.coverUrl))
     );
-    ownedTextures.push(fallbackFrontTex);
+
+    let initialFrontTex: THREE.Texture;
+    let initialFrontColor = '#ffffff';
+    if (cachedCoverTex) {
+      initialFrontTex = cachedCoverTex;
+    } else if (hasValidCoverSource) {
+      // Lightweight 4x4 placeholder while async cover image decodes — avoids allocating an unused 640x920 canvas!
+      initialFrontTex = getSharedNeutralCoverPlaceholder();
+      initialFrontColor = activeBaseColor;
+    } else {
+      const fallbackFrontTex = createPublisherFrontCoverTexture(
+        book.title,
+        book.author,
+        activeBaseColor,
+        foilStyle
+      );
+      ownedTextures.push(fallbackFrontTex);
+      initialFrontTex = fallbackFrontTex;
+    }
 
     const frontMat = new THREE.MeshStandardMaterial({
-      map: cachedCoverTex || fallbackFrontTex,
-      color: '#ffffff',
+      map: initialFrontTex,
+      color: initialFrontColor,
       bumpMap: effectiveFinish === 'leather' ? leatherBump : paperBump,
       bumpScale: effectiveFinish === 'leather' ? 0.016 : 0.004,
       roughness: effectiveFinish === 'matte' ? 0.66 : 0.40,
@@ -515,8 +529,6 @@ export const BookMesh = React.memo(function BookMesh({
     book.spineUrl,
     book.title,
     book.author,
-    book.review,
-    book.isbn,
     book.readingStatus,
     activeBaseColor,
     thickness,
@@ -525,12 +537,47 @@ export const BookMesh = React.memo(function BookMesh({
     foilStyle
   ]);
 
+  // Lazily build the detailed publisher back-cover texture (synopsis + ISBN barcode) ONLY when selected!
+  useEffect(() => {
+    if (!isSelected) return;
+    const backTex = createPublisherBackCoverTexture(
+      book.title,
+      book.author,
+      book.review || 'No synopsis provided.',
+      book.isbn,
+      activeBaseColor,
+      foilStyle
+    );
+    materialBundle.backCoverMat.color.set('#ffffff');
+    materialBundle.backCoverMat.map = backTex;
+    materialBundle.backCoverMat.needsUpdate = true;
+
+    return () => {
+      if (materialBundle.backCoverMat.map === backTex) {
+        materialBundle.backCoverMat.map = null;
+        materialBundle.backCoverMat.color.set(activeBaseColor).multiplyScalar(0.84);
+        materialBundle.backCoverMat.needsUpdate = true;
+      }
+      backTex.dispose();
+    };
+  }, [
+    isSelected,
+    book.title,
+    book.author,
+    book.review,
+    book.isbn,
+    activeBaseColor,
+    foilStyle,
+    materialBundle
+  ]);
+
   // StrictMode-safe async texture loader for photographed spineUrl (re-runs cleanly on StrictMode remount & shelf switch!)
   useEffect(() => {
     if (!book.spineUrl) return;
     const existing = persistentSpineTexCache.get(book.spineUrl);
     if (existing) {
       if (materialBundle.spineMat.map !== existing) {
+        materialBundle.spineMat.color.set('#ffffff');
         materialBundle.spineMat.map = existing;
         materialBundle.spineMat.needsUpdate = true;
       }
@@ -543,14 +590,16 @@ export const BookMesh = React.memo(function BookMesh({
       img.crossOrigin = 'Anonymous';
     }
     img.onload = () => {
+      const tier = getGlobalActiveQualityTier();
       const tex = new THREE.Texture(img);
       tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = 16;
+      tex.anisotropy = tier === 'low' ? 2 : tier === 'balanced' ? 4 : 16;
       tex.minFilter = THREE.LinearMipmapLinearFilter;
       tex.magFilter = THREE.LinearFilter;
       tex.needsUpdate = true;
       persistentSpineTexCache.set(book.spineUrl!, tex);
       if (alive) {
+        materialBundle.spineMat.color.set('#ffffff');
         materialBundle.spineMat.map = tex;
         materialBundle.spineMat.needsUpdate = true;
       }
@@ -582,6 +631,7 @@ export const BookMesh = React.memo(function BookMesh({
     const existingHd = hdRemoteUrl ? persistentCoverTexCache.get(hdRemoteUrl) : undefined;
     if (existingHd) {
       if (materialBundle.frontMat.map !== existingHd) {
+        materialBundle.frontMat.color.set('#ffffff');
         materialBundle.frontMat.map = existingHd;
         materialBundle.frontMat.needsUpdate = true;
       }
@@ -593,6 +643,7 @@ export const BookMesh = React.memo(function BookMesh({
       (book.coverUrl ? persistentCoverTexCache.get(book.coverUrl) : undefined);
 
     if (existingInstant && materialBundle.frontMat.map !== existingInstant) {
+      materialBundle.frontMat.color.set('#ffffff');
       materialBundle.frontMat.map = existingInstant;
       materialBundle.frontMat.needsUpdate = true;
     }
@@ -603,6 +654,22 @@ export const BookMesh = React.memo(function BookMesh({
 
     let alive = true;
 
+    const applyProceduralFallbackIfNeeded = () => {
+      if (!alive) return;
+      if (materialBundle.frontMat.map === getSharedNeutralCoverPlaceholder()) {
+        const fb = createPublisherFrontCoverTexture(
+          book.title,
+          book.author,
+          activeBaseColor,
+          foilStyle
+        );
+        materialBundle.ownedTextures.push(fb);
+        materialBundle.frontMat.color.set('#ffffff');
+        materialBundle.frontMat.map = fb;
+        materialBundle.frontMat.needsUpdate = true;
+      }
+    };
+
     const loadTexFromSrc = (src: string, cacheKeys: string[], isHdUpgrade: boolean) => {
       if (!src) return;
       const img = new Image();
@@ -612,13 +679,17 @@ export const BookMesh = React.memo(function BookMesh({
       img.onload = () => {
         const nw = img.naturalWidth || img.width;
         const nh = img.naturalHeight || img.height;
-        if (nw <= 3 || nh <= 3) return;
+        if (nw <= 3 || nh <= 3) {
+          if (!isHdUpgrade) applyProceduralFallbackIfNeeded();
+          return;
+        }
         // Reject tiny fallback if we already have a sharper texture applied
         if (isHdUpgrade && nw < 260 && existingInstant) return;
 
+        const tier = getGlobalActiveQualityTier();
         const tex = new THREE.Texture(img);
         tex.colorSpace = THREE.SRGBColorSpace;
-        tex.anisotropy = 16;
+        tex.anisotropy = tier === 'low' ? 2 : tier === 'balanced' ? 4 : 16;
         tex.minFilter = THREE.LinearMipmapLinearFilter;
         tex.magFilter = THREE.LinearFilter;
         tex.needsUpdate = true;
@@ -629,9 +700,13 @@ export const BookMesh = React.memo(function BookMesh({
           cacheBookCoverLocally(src, book.id).catch(() => {});
         }
         if (alive) {
+          materialBundle.frontMat.color.set('#ffffff');
           materialBundle.frontMat.map = tex;
           materialBundle.frontMat.needsUpdate = true;
         }
+      };
+      img.onerror = () => {
+        if (!isHdUpgrade) applyProceduralFallbackIfNeeded();
       };
       img.src = src;
     };
@@ -651,7 +726,16 @@ export const BookMesh = React.memo(function BookMesh({
     return () => {
       alive = false;
     };
-  }, [book.id, book.coverUrl, book.coverDataUrl, materialBundle]);
+  }, [
+    book.id,
+    book.title,
+    book.author,
+    book.coverUrl,
+    book.coverDataUrl,
+    activeBaseColor,
+    foilStyle,
+    materialBundle
+  ]);
 
   // Dispose only replaced previous materialBundles (never dispose the currently mounted bundle during StrictMode double-effect!)
   const prevBundleRef = useRef<typeof materialBundle | null>(null);
@@ -810,9 +894,36 @@ export const BookMesh = React.memo(function BookMesh({
   }, [openGeoms]);
 
   const showRibbon = entryCount > 0 || book.readingStatus === 'reading' || book.readingStatus === 'favorite';
+  const settledShelfKeyRef = useRef<string>('');
 
   useFrame((state, delta) => {
     if (!groupRef.current) return;
+
+    // Fast O(1) early-exit when resting statically on the shelf (0 vector math, 0 material loops across idle library!)
+    const targetOpacity =
+      hasSelection && !isSelected && !isPlacing && !keepShelfVisibleOnSelect ? 0.0 : 1.0;
+    const canRipple = !hasSelection && !isEditingOrAdding && !isPlacing;
+    const isPrimaryElevated = canRipple && (isHovered || isHighlighted);
+    const isNeighborRipple = canRipple && !isPrimaryElevated && isNeighborHovered && !isBrowseMode;
+    const canFastExitOnShelf =
+      !isSelected &&
+      !isBookOpen &&
+      !isDeleting &&
+      !isPlacing &&
+      !isPrimaryElevated &&
+      !isNeighborRipple &&
+      openProgress.current < 0.0005 &&
+      !flipAnimRef.current.active &&
+      targetOpacity === 1.0;
+
+    const restKey = canFastExitOnShelf
+      ? `${defaultX.toFixed(4)}:${defaultY.toFixed(4)}:${leanAngleZ.toFixed(4)}`
+      : '';
+    if (restKey && settledShelfKeyRef.current === restKey) {
+      return;
+    }
+    settledShelfKeyRef.current = '';
+
     const dt = Math.min(delta, 0.05);
 
     const targetOpen = isSelected && isBookOpen ? 1.0 : 0.0;
@@ -962,10 +1073,6 @@ export const BookMesh = React.memo(function BookMesh({
       groupRef.current.rotation.y = THREE.MathUtils.lerp(groupRef.current.rotation.y, finalRotY, dt * 9);
       groupRef.current.rotation.z = THREE.MathUtils.lerp(groupRef.current.rotation.z, finalRotZ, dt * 9);
     } else {
-      const canRipple = !hasSelection && !isEditingOrAdding && !isPlacing;
-      const isPrimaryElevated = canRipple && (isHovered || isHighlighted);
-      const isNeighborRipple = canRipple && !isPrimaryElevated && isNeighborHovered && !isBrowseMode;
-
       const maxSafeLift = Math.max(0.03, SHELF_HEIGHT_GAP - SHELF_THICKNESS - height - 0.47);
       const hoverY = isPrimaryElevated
         ? defaultY + Math.min(isBrowseMode ? 0.44 : 0.34, maxSafeLift)
@@ -999,14 +1106,18 @@ export const BookMesh = React.memo(function BookMesh({
         rotRef.x = THREE.MathUtils.lerp(rotRef.x, targetRotX, dt * 7.0);
         rotRef.y = THREE.MathUtils.lerp(rotRef.y, 0, dt * 7.0);
         rotRef.z = THREE.MathUtils.lerp(rotRef.z, targetRotZ, dt * 7.0);
+      } else {
+        posRef.set(defaultX, hoverY, hoverZ);
+        rotRef.set(targetRotX, 0, targetRotZ);
+        sclRef.set(1, 1, 1);
       }
     }
 
-    const targetOpacity =
-      hasSelection && !isSelected && !isPlacing && !keepShelfVisibleOnSelect ? 0.0 : 1.0;
+    let allOpaqueReady = true;
     for (let i = 0; i < materialBundle.all.length; i++) {
       const m = materialBundle.all[i];
       if (Math.abs(m.opacity - targetOpacity) > 0.002) {
+        allOpaqueReady = false;
         m.opacity = THREE.MathUtils.lerp(m.opacity, targetOpacity, dt * 6.5);
         const shouldBeTransparent = m.opacity < 0.995;
         if (m.transparent !== shouldBeTransparent) {
@@ -1036,6 +1147,20 @@ export const BookMesh = React.memo(function BookMesh({
       entry.quat[2] = groupRef.current.quaternion.z;
       entry.quat[3] = groupRef.current.quaternion.w;
       entry.scale = groupRef.current.scale.x;
+    }
+
+    if (
+      restKey &&
+      allOpaqueReady &&
+      Math.abs(groupRef.current.position.x - defaultX) < 0.0004 &&
+      Math.abs(groupRef.current.position.y - defaultY) < 0.0004 &&
+      Math.abs(groupRef.current.position.z) < 0.0004 &&
+      Math.abs(groupRef.current.rotation.x) < 0.0004 &&
+      Math.abs(groupRef.current.rotation.y) < 0.0004 &&
+      Math.abs(groupRef.current.rotation.z - leanAngleZ) < 0.0004 &&
+      Math.abs(groupRef.current.scale.x - 1) < 0.0004
+    ) {
+      settledShelfKeyRef.current = restKey;
     }
   });
 
@@ -1111,8 +1236,8 @@ export const BookMesh = React.memo(function BookMesh({
           <mesh
             geometry={paperbackGeom}
             material={paperbackMaterialArray}
-            castShadow
-            receiveShadow
+            castShadow={shadowsEnabled}
+            receiveShadow={shadowsEnabled}
           />
         )}
 
@@ -1128,8 +1253,8 @@ export const BookMesh = React.memo(function BookMesh({
                 materialBundle.endpaperMat,
                 materialBundle.foreEdgePageMat
               ]}
-              castShadow
-              receiveShadow
+              castShadow={shadowsEnabled}
+              receiveShadow={shadowsEnabled}
             >
               <boxGeometry
                 args={[
@@ -1169,8 +1294,8 @@ export const BookMesh = React.memo(function BookMesh({
                 materialBundle.jacketTrimMat,
                 materialBundle.jacketTrimMat
               ]}
-              castShadow
-              receiveShadow
+              castShadow={shadowsEnabled}
+              receiveShadow={shadowsEnabled}
             >
               <boxGeometry
                 args={[
@@ -1195,8 +1320,8 @@ export const BookMesh = React.memo(function BookMesh({
                 materialBundle.jacketTrimMat,
                 materialBundle.jacketTrimMat
               ]}
-              castShadow
-              receiveShadow
+              castShadow={shadowsEnabled}
+              receiveShadow={shadowsEnabled}
             >
               <boxGeometry
                 args={[
@@ -1219,8 +1344,8 @@ export const BookMesh = React.memo(function BookMesh({
                   materialBundle.spineMat,
                   materialBundle.jacketTrimMat
                 ]}
-                castShadow
-                receiveShadow
+                castShadow={shadowsEnabled}
+                receiveShadow={shadowsEnabled}
               />
             )}
           </group>

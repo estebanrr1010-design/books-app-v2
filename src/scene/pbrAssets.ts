@@ -1,6 +1,22 @@
 import * as THREE from 'three';
 import { getFoilColors, getInstantCoverSrc, upgradeBookCoverUrl } from '../books/bookUtils';
 import type { BookPageEntry, FoilStyle, SavedBook } from '../db';
+import { getGlobalActiveQualityTier } from './devicePerformance';
+
+let cachedNeutralPlaceholderTex: THREE.CanvasTexture | null = null;
+export function getSharedNeutralCoverPlaceholder(): THREE.CanvasTexture {
+  if (cachedNeutralPlaceholderTex) return cachedNeutralPlaceholderTex;
+  const cv = document.createElement('canvas');
+  cv.width = 4;
+  cv.height = 4;
+  const ctx = cv.getContext('2d')!;
+  ctx.fillStyle = '#d8cec0';
+  ctx.fillRect(0, 0, 4, 4);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  cachedNeutralPlaceholderTex = tex;
+  return tex;
+}
 
 // Persistent GPU texture caches so StrictMode remounts, shelf switches, or trashcan throws NEVER blank out or re-upload covers/spines!
 export const persistentCoverTexCache = new Map<string, THREE.Texture>();
@@ -239,8 +255,11 @@ export function getSharedWoodAssets() {
     return (seed - 1) / 2147483646;
   };
 
-  const width = 1024;
-  const height = 1024;
+  const tier = getGlobalActiveQualityTier();
+  const isLow = tier === 'low';
+  const aniso = isLow ? 2 : tier === 'balanced' ? 4 : 16;
+  const width = isLow ? 512 : 1024;
+  const height = isLow ? 512 : 1024;
   const colorCanvas = document.createElement('canvas');
   colorCanvas.width = width;
   colorCanvas.height = height;
@@ -287,7 +306,8 @@ export function getSharedWoodAssets() {
   }
 
   // Seamless periodic horizontal wood fibers (start Y === end Y so RepeatWrapping has ZERO visible seam!)
-  for (let i = 0; i < 1500; i++) {
+  const fiberCount = isLow ? 650 : 1500;
+  for (let i = 0; i < fiberCount; i++) {
     const y0 = rand() * height;
     const amp1 = (rand() - 0.5) * 18;
     const amp2 = (rand() - 0.5) * 10;
@@ -335,7 +355,8 @@ export function getSharedWoodAssets() {
   }
 
   // Fine hardwood open micro-pores (walnut/oak vessel flecks) for close-up Retina realism
-  for (let p = 0; p < 3400; p++) {
+  const poreCount = isLow ? 1200 : 3400;
+  for (let p = 0; p < poreCount; p++) {
     const px = rand() * width;
     const py = rand() * height;
     const plen = 4 + rand() * 14;
@@ -353,19 +374,19 @@ export function getSharedWoodAssets() {
   woodMap.wrapT = THREE.RepeatWrapping;
   woodMap.repeat.set(3, 1);
   woodMap.colorSpace = THREE.SRGBColorSpace;
-  woodMap.anisotropy = 16;
+  woodMap.anisotropy = aniso;
 
   const woodBump = new THREE.CanvasTexture(bumpCanvas);
   woodBump.wrapS = THREE.RepeatWrapping;
   woodBump.wrapT = THREE.RepeatWrapping;
   woodBump.repeat.set(3, 1);
-  woodBump.anisotropy = 8;
+  woodBump.anisotropy = aniso;
 
   const woodRoughness = new THREE.CanvasTexture(roughCanvas);
   woodRoughness.wrapS = THREE.RepeatWrapping;
   woodRoughness.wrapT = THREE.RepeatWrapping;
   woodRoughness.repeat.set(3, 1);
-  woodRoughness.anisotropy = 8;
+  woodRoughness.anisotropy = aniso;
 
   // 90°-rotated vertical-grain clone for upright side walls so cabinet joinery follows real wood grain direction!
   const makeRotatedCanvas = (src: HTMLCanvasElement) => {
@@ -384,19 +405,19 @@ export function getSharedWoodAssets() {
   sideWoodMap.wrapT = THREE.RepeatWrapping;
   sideWoodMap.repeat.set(1, 2);
   sideWoodMap.colorSpace = THREE.SRGBColorSpace;
-  sideWoodMap.anisotropy = 16;
+  sideWoodMap.anisotropy = aniso;
 
   const sideWoodBump = new THREE.CanvasTexture(makeRotatedCanvas(bumpCanvas));
   sideWoodBump.wrapS = THREE.RepeatWrapping;
   sideWoodBump.wrapT = THREE.RepeatWrapping;
   sideWoodBump.repeat.set(1, 2);
-  sideWoodBump.anisotropy = 8;
+  sideWoodBump.anisotropy = aniso;
 
   const sideWoodRoughness = new THREE.CanvasTexture(makeRotatedCanvas(roughCanvas));
   sideWoodRoughness.wrapS = THREE.RepeatWrapping;
   sideWoodRoughness.wrapT = THREE.RepeatWrapping;
   sideWoodRoughness.repeat.set(1, 2);
-  sideWoodRoughness.anisotropy = 8;
+  sideWoodRoughness.anisotropy = aniso;
 
   // Rich tongue-and-groove vertical walnut/oak backpanel with plank tonal variation & bevel grooves
   const backColor = document.createElement('canvas');
@@ -444,7 +465,8 @@ export function getSharedWoodAssets() {
   }
 
   // Vertical wood grain fibers & pores across backpanel planks
-  for (let i = 0; i < 950; i++) {
+  const backFibers = isLow ? 450 : 950;
+  for (let i = 0; i < backFibers; i++) {
     const x = rand() * width;
     const alpha = rand() * 0.16 + 0.03;
     const dark = rand() > 0.32;
@@ -470,13 +492,13 @@ export function getSharedWoodAssets() {
   backMap.wrapT = THREE.RepeatWrapping;
   backMap.repeat.set(2, 2);
   backMap.colorSpace = THREE.SRGBColorSpace;
-  backMap.anisotropy = 16;
+  backMap.anisotropy = aniso;
 
   const backBump = new THREE.CanvasTexture(backBumpCv);
   backBump.wrapS = THREE.RepeatWrapping;
   backBump.wrapT = THREE.RepeatWrapping;
   backBump.repeat.set(2, 2);
-  backBump.anisotropy = 8;
+  backBump.anisotropy = aniso;
 
   // Soft recessed-bay Ambient Occlusion shadow gradient (darkens under-shelf ceiling, side corners & back crease)
   const aoCv = document.createElement('canvas');
@@ -546,7 +568,8 @@ let cachedFloorAssets: {
 export function getSharedFloorAssets() {
   if (cachedFloorAssets) return cachedFloorAssets;
 
-  const size = 1024;
+  const tier = getGlobalActiveQualityTier();
+  const size = tier === 'low' ? 512 : 1024;
   const colorCv = document.createElement('canvas');
   colorCv.width = size;
   colorCv.height = size;
@@ -1018,25 +1041,33 @@ export function createPublisherSpinePBR(
   metalnessMap: THREE.CanvasTexture;
   bumpMap: THREE.CanvasTexture;
 } {
+  const tier = getGlobalActiveQualityTier();
+  const scaleFactor = tier === 'low' ? 0.5 : tier === 'balanced' ? 0.68 : 1.0;
+  const aniso = tier === 'low' ? 2 : tier === 'balanced' ? 4 : 16;
   const w = Math.max(220, Math.min(480, Math.round(thickness * 700)));
   const h = 1536;
+  const physW = Math.max(96, Math.round(w * scaleFactor));
+  const physH = Math.max(384, Math.round(h * scaleFactor));
 
   const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
+  canvas.width = physW;
+  canvas.height = physH;
   const ctx = canvas.getContext('2d')!;
+  ctx.scale(physW / w, physH / h);
 
   const foilMask = document.createElement('canvas');
-  foilMask.width = w;
-  foilMask.height = h;
+  foilMask.width = physW;
+  foilMask.height = physH;
   const mCtx = foilMask.getContext('2d')!;
+  mCtx.scale(physW / w, physH / h);
   mCtx.fillStyle = '#050505';
   mCtx.fillRect(0, 0, w, h);
 
   const bumpCv = document.createElement('canvas');
-  bumpCv.width = w;
-  bumpCv.height = h;
+  bumpCv.width = physW;
+  bumpCv.height = physH;
   const bCtx = bumpCv.getContext('2d')!;
+  bCtx.scale(physW / w, physH / h);
   bCtx.fillStyle = '#808080';
   bCtx.fillRect(0, 0, w, h);
 
@@ -1180,7 +1211,7 @@ export function createPublisherSpinePBR(
 
   const map = new THREE.CanvasTexture(canvas);
   map.colorSpace = THREE.SRGBColorSpace;
-  map.anisotropy = 16;
+  map.anisotropy = aniso;
 
   const metalnessMap = new THREE.CanvasTexture(foilMask);
   const bumpMap = new THREE.CanvasTexture(bumpCv);
@@ -1194,20 +1225,26 @@ export function createPublisherFrontCoverTexture(
   baseColor: string,
   foilStyle: FoilStyle = 'auto'
 ): THREE.CanvasTexture {
+  const tier = getGlobalActiveQualityTier();
+  const scaleFactor = tier === 'low' ? 0.62 : tier === 'balanced' ? 0.8 : 1.0;
+  const aniso = tier === 'low' ? 2 : tier === 'balanced' ? 4 : 16;
+  const logicalW = 640;
+  const logicalH = 920;
   const canvas = document.createElement('canvas');
-  canvas.width = 640;
-  canvas.height = 920;
+  canvas.width = Math.round(logicalW * scaleFactor);
+  canvas.height = Math.round(logicalH * scaleFactor);
   const ctx = canvas.getContext('2d')!;
+  ctx.scale(canvas.width / logicalW, canvas.height / logicalH);
 
   ctx.fillStyle = baseColor || '#3d3028';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillRect(0, 0, logicalW, logicalH);
 
-  const shade = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+  const shade = ctx.createLinearGradient(0, 0, logicalW, logicalH);
   shade.addColorStop(0, 'rgba(255, 255, 255, 0.08)');
   shade.addColorStop(0.5, 'rgba(0, 0, 0, 0.06)');
   shade.addColorStop(1, 'rgba(0, 0, 0, 0.32)');
   ctx.fillStyle = shade;
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillRect(0, 0, logicalW, logicalH);
 
   // Spine hinge groove on left of front cover
   const hinge = ctx.createLinearGradient(0, 0, 42, 0);
@@ -1216,14 +1253,14 @@ export function createPublisherFrontCoverTexture(
   hinge.addColorStop(0.75, 'rgba(255, 255, 255, 0.08)');
   hinge.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = hinge;
-  ctx.fillRect(0, 0, 42, canvas.height);
+  ctx.fillRect(0, 0, 42, logicalH);
 
   const foil = getFoilColors(baseColor, foilStyle);
   ctx.strokeStyle = foil.border;
   ctx.lineWidth = 3;
-  ctx.strokeRect(38, 38, canvas.width - 76, canvas.height - 76);
+  ctx.strokeRect(38, 38, logicalW - 76, logicalH - 76);
   ctx.lineWidth = 1.2;
-  ctx.strokeRect(50, 50, canvas.width - 100, canvas.height - 100);
+  ctx.strokeRect(50, 50, logicalW - 100, logicalH - 100);
 
   const cleanTitle = (title || 'Untitled').replace(/\s*\([^)]*\)/g, '').split(':')[0].trim();
   const words = cleanTitle.toUpperCase().split(/\s+/);
@@ -1232,7 +1269,7 @@ export function createPublisherFrontCoverTexture(
   ctx.font = '700 44px "Plus Jakarta Sans", system-ui, sans-serif';
   for (const w of words) {
     const test = cur ? `${cur} ${w}` : w;
-    if (ctx.measureText(test).width > canvas.width - 160 && cur) {
+    if (ctx.measureText(test).width > logicalW - 160 && cur) {
       lines.push(cur);
       cur = w;
     } else {
@@ -1245,24 +1282,24 @@ export function createPublisherFrontCoverTexture(
   ctx.textAlign = 'center';
   let ty = 260;
   for (const ln of lines.slice(0, 4)) {
-    ctx.fillText(ln, canvas.width / 2, ty);
+    ctx.fillText(ln, logicalW / 2, ty);
     ty += 58;
   }
 
   ctx.strokeStyle = foil.border;
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(canvas.width / 2 - 70, ty + 14);
-  ctx.lineTo(canvas.width / 2 + 70, ty + 14);
+  ctx.moveTo(logicalW / 2 - 70, ty + 14);
+  ctx.lineTo(logicalW / 2 + 70, ty + 14);
   ctx.stroke();
 
   ctx.fillStyle = foil.mutedText;
   ctx.font = '600 24px "Plus Jakarta Sans", system-ui, sans-serif';
-  ctx.fillText((author || '').slice(0, 32), canvas.width / 2, canvas.height - 115);
+  ctx.fillText((author || '').slice(0, 32), logicalW / 2, logicalH - 115);
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 16;
+  texture.anisotropy = aniso;
   return texture;
 }
 
@@ -1274,27 +1311,33 @@ export function createPublisherBackCoverTexture(
   baseColor: string,
   foilStyle: FoilStyle = 'auto'
 ): THREE.CanvasTexture {
+  const tier = getGlobalActiveQualityTier();
+  const scaleFactor = tier === 'low' ? 0.62 : tier === 'balanced' ? 0.8 : 1.0;
+  const aniso = tier === 'low' ? 2 : tier === 'balanced' ? 4 : 16;
+  const logicalW = 640;
+  const logicalH = 896;
   const canvas = document.createElement('canvas');
-  canvas.width = 640;
-  canvas.height = 896;
+  canvas.width = Math.round(logicalW * scaleFactor);
+  canvas.height = Math.round(logicalH * scaleFactor);
   const ctx = canvas.getContext('2d')!;
+  ctx.scale(canvas.width / logicalW, canvas.height / logicalH);
 
   ctx.fillStyle = baseColor;
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillRect(0, 0, logicalW, logicalH);
 
-  const vignette = ctx.createLinearGradient(0, 0, 0, canvas.height);
+  const vignette = ctx.createLinearGradient(0, 0, 0, logicalH);
   vignette.addColorStop(0, 'rgba(255, 255, 255, 0.06)');
   vignette.addColorStop(0.5, 'rgba(0, 0, 0, 0.14)');
   vignette.addColorStop(1, 'rgba(0, 0, 0, 0.42)');
   ctx.fillStyle = vignette;
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillRect(0, 0, logicalW, logicalH);
 
   const foil = getFoilColors(baseColor, foilStyle);
   const cleanTitle = title.replace(/\s*\([^)]*\)/g, '').split(':')[0].trim();
 
   ctx.strokeStyle = foil.border;
   ctx.lineWidth = 1.2;
-  ctx.strokeRect(26, 26, canvas.width - 52, canvas.height - 52);
+  ctx.strokeRect(26, 26, logicalW - 52, logicalH - 52);
 
   ctx.fillStyle = foil.text;
   ctx.font = '700 24px "Plus Jakarta Sans", system-ui, sans-serif';
@@ -1309,7 +1352,7 @@ export function createPublisherBackCoverTexture(
   ctx.lineWidth = 1.4;
   ctx.beginPath();
   ctx.moveTo(48, 126);
-  ctx.lineTo(canvas.width - 48, 126);
+  ctx.lineTo(logicalW - 48, 126);
   ctx.stroke();
 
   ctx.fillStyle = foil.text;
@@ -1322,7 +1365,7 @@ export function createPublisherBackCoverTexture(
   for (let n = 0; n < words.length; n++) {
     const testLine = line + words[n] + ' ';
     const metrics = ctx.measureText(testLine);
-    if (metrics.width > canvas.width - 96 && n > 0) {
+    if (metrics.width > logicalW - 96 && n > 0) {
       ctx.fillText(line.trim(), 48, y);
       line = words[n] + ' ';
       y += 28;
@@ -1340,8 +1383,8 @@ export function createPublisherBackCoverTexture(
   // Crisp realistic ISBN barcode block
   const bWidth = 210;
   const bHeight = 98;
-  const bX = canvas.width - bWidth - 48;
-  const bY = canvas.height - bHeight - 48;
+  const bX = logicalW - bWidth - 48;
+  const bY = logicalH - bHeight - 48;
 
   ctx.fillStyle = '#faf8f2';
   ctx.fillRect(bX, bY, bWidth, bHeight);
@@ -1360,7 +1403,7 @@ export function createPublisherBackCoverTexture(
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 16;
+  texture.anisotropy = aniso;
   return texture;
 }
 
@@ -1371,12 +1414,16 @@ export function createOpenPageTexture(
   bookAuthor: string,
   entry?: BookPageEntry
 ): THREE.CanvasTexture {
+  const tier = getGlobalActiveQualityTier();
+  const scaleFactor = tier === 'low' ? 0.65 : tier === 'balanced' ? 0.82 : 1.0;
+  const aniso = tier === 'low' ? 2 : tier === 'balanced' ? 4 : 16;
   const W = 1200;
   const H = 1680;
   const cv = document.createElement('canvas');
-  cv.width = W;
-  cv.height = H;
+  cv.width = Math.round(W * scaleFactor);
+  cv.height = Math.round(H * scaleFactor);
   const ctx = cv.getContext('2d')!;
+  ctx.scale(cv.width / W, cv.height / H);
 
   // Warm low-glare rag paper tone (prevents white blowout under ACES tone mapping)
   ctx.fillStyle = '#efe6d4';
@@ -1526,7 +1573,7 @@ export function createOpenPageTexture(
 
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 16;
+  tex.anisotropy = aniso;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
   return tex;

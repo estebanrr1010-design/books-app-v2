@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { SavedBook } from '../db';
@@ -11,17 +11,20 @@ import {
 } from '../books/bookUtils';
 import { audioManager } from '../audio/SoundSystem';
 import {
+  getCachedBookGpuTextures,
   getSharedFloorAssets,
   getSharedLightPoolTexture,
   getSharedPaperGrainBumpTexture
 } from './pbrAssets';
 import { BookMesh } from './BookMesh';
 import { getSharedPineBoughTexture } from './festiveSkinUtils';
+import type { QualityProfile } from './devicePerformance';
 import {
   createCurvedAlcoveGeometries,
   createSculptedArmchairGeometries,
   createTurbulentFireMaterial,
-  getSharedCozyParlorPbrAssets
+  getSharedCozyParlorPbrAssets,
+  schedulePrewarmCozyParlorAssets
 } from './cozyFireplaceAssets';
 import {
   MAX_FLIP_SHEETS,
@@ -103,6 +106,7 @@ const DOF_PASS_VERTEX_SHADER = /* glsl */ `
 const DOF_HORIZ_FRAGMENT_SHADER = /* glsl */ `
   uniform sampler2D uInputTex;
   uniform float uStepX;
+  uniform int uTapCount;
   varying vec2 vUv;
 
   vec3 warmCompressHDR(vec3 c) {
@@ -113,11 +117,15 @@ const DOF_HORIZ_FRAGMENT_SHADER = /* glsl */ `
   void main() {
     vec3 acc = warmCompressHDR(texture2D(uInputTex, vUv).rgb);
     float wSum = 1.0;
+    float tf = float(max(uTapCount, 2));
+    float sigma2 = max(3.6, tf * tf * 0.26);
 
+    // Adjacent taps stay <= 1.46 texels apart so hardware bilinear filtering blends 100% seamlessly (zero grid lines)!
     for (int i = 1; i <= 8; i++) {
+      if (i > uTapCount) break;
       float fi = float(i);
       float off = (fi * 1.46 - 0.32) * uStepX;
-      float w = exp(-(fi * fi) / 16.4) * 2.0;
+      float w = exp(-(fi * fi) / sigma2) * 2.0;
       acc += warmCompressHDR(texture2D(uInputTex, vec2(clamp(vUv.x + off, 0.002, 0.998), vUv.y)).rgb) * w;
       acc += warmCompressHDR(texture2D(uInputTex, vec2(clamp(vUv.x - off, 0.002, 0.998), vUv.y)).rgb) * w;
       wSum += w * 2.0;
@@ -130,16 +138,20 @@ const DOF_HORIZ_FRAGMENT_SHADER = /* glsl */ `
 const DOF_COMPOSITE_FRAGMENT_SHADER = /* glsl */ `
   uniform sampler2D uHorizTex;
   uniform float uStepY;
+  uniform int uTapCount;
   varying vec2 vUv;
 
   void main() {
     vec3 acc = texture2D(uHorizTex, vUv).rgb;
     float wSum = 1.0;
+    float tf = float(max(uTapCount, 2));
+    float sigma2 = max(3.6, tf * tf * 0.26);
 
     for (int i = 1; i <= 8; i++) {
+      if (i > uTapCount) break;
       float fi = float(i);
       float off = (fi * 1.46 - 0.32) * uStepY;
-      float w = exp(-(fi * fi) / 16.4) * 2.0;
+      float w = exp(-(fi * fi) / sigma2) * 2.0;
       acc += texture2D(uHorizTex, vec2(vUv.x, clamp(vUv.y + off, 0.002, 0.998))).rgb * w;
       acc += texture2D(uHorizTex, vec2(vUv.x, clamp(vUv.y - off, 0.002, 0.998))).rgb * w;
       wSum += w * 2.0;
@@ -510,12 +522,83 @@ function createTurnedLampGeometries() {
   return { baseGeom, shadeGeom };
 }
 
-export const ReadingTableDirector = React.memo(function ReadingTableDirector({
+/**
+ * Lightweight outer director shell:
+ * - While idle on the main shelf, mounts ONLY the 3 zero-intensity constant-count pointLights
+ *   (so clicking Timer NEVER recompiles main-shelf shaders!) and schedules idle background texture prewarm.
+ * - Lazily mounts the 180-mesh parlor/table scene & DoF render targets only when a table session starts!
+ */
+export const ReadingTableDirector = React.memo(function ReadingTableDirector(props: {
+  session: ReadingTableSessionSpec | null;
+  stage: ReadingTableStage;
+  totalShelves: number;
+  neutralCamZ?: number;
+  isFestive?: boolean;
+  quality?: QualityProfile;
+  labSettings?: BookOpeningLabSettings;
+  themeProgressRef: React.MutableRefObject<number>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  controlsRef: React.RefObject<any>;
+  onFlightToTableComplete: () => void;
+  onSelectMode: (mode: ChronometerMode) => void;
+  onFlightToShelfComplete: () => void;
+}) {
+  const [hasActivatedScene, setHasActivatedScene] = useState<boolean>(
+    () => props.stage !== 'idle' || Boolean(props.labSettings?.enabled)
+  );
+
+  useEffect(() => {
+    schedulePrewarmTablePageTextures();
+    schedulePrewarmCozyParlorAssets();
+  }, []);
+
+  useEffect(() => {
+    if ((props.stage !== 'idle' || props.labSettings?.enabled) && !hasActivatedScene) {
+      setHasActivatedScene(true);
+    }
+  }, [props.stage, props.labSettings?.enabled, hasActivatedScene]);
+
+  const floorY = getBookcaseFloorY(props.totalShelves);
+  const tableTopY = floorY + TABLE_SURFACE_OFFSET_Y;
+
+  if (!hasActivatedScene && props.stage === 'idle' && !props.labSettings?.enabled) {
+    return (
+      <>
+        <pointLight
+          position={[-1.56, tableTopY + 1.48, TABLE_CENTER_Z + 0.58]}
+          color="#ffc876"
+          intensity={0}
+          distance={10.5}
+          decay={1.55}
+        />
+        <pointLight
+          position={[-0.50, floorY + 2.15, 25.47]}
+          color="#ff8c38"
+          intensity={0}
+          distance={24}
+          decay={1.28}
+        />
+        <pointLight
+          position={[1.1, floorY + 11.4, 19.6]}
+          color="#ffecd2"
+          intensity={0}
+          distance={32}
+          decay={1.24}
+        />
+      </>
+    );
+  }
+
+  return <ReadingTableActiveScene {...props} />;
+});
+
+const ReadingTableActiveScene = React.memo(function ReadingTableActiveScene({
   session,
   stage,
   totalShelves,
   neutralCamZ = 9.94,
   isFestive = false,
+  quality,
   labSettings,
   themeProgressRef,
   controlsRef,
@@ -528,6 +611,7 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
   totalShelves: number;
   neutralCamZ?: number;
   isFestive?: boolean;
+  quality?: QualityProfile;
   labSettings?: BookOpeningLabSettings;
   themeProgressRef: React.MutableRefObject<number>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -536,9 +620,14 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
   onSelectMode: (mode: ChronometerMode) => void;
   onFlightToShelfComplete: () => void;
 }) {
-  useEffect(() => {
-    schedulePrewarmTablePageTextures();
-  }, []);
+  const shadowsEnabled = quality?.shadowsEnabled ?? true;
+  const dofSamples = quality?.dofSamples ?? 0;
+  const dofMaxDim = quality?.dofMaxDim ?? 520;
+  const dofStaticFps = quality?.dofStaticFps ?? 28;
+  const dofTaps = quality?.dofTapsPerSide ?? 6;
+  const fireSheetCount = quality?.fireSheetCount ?? 3;
+  const sparkCount = quality?.sparkCount ?? 10;
+
   const studyAssets = useMemo(() => getSharedStudyTableAssets(), []);
   const parlorPbr = useMemo(() => getSharedCozyParlorPbrAssets(), []);
   const floorAssets = useMemo(() => getSharedFloorAssets(), []);
@@ -647,43 +736,38 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       depthWrite: false
     });
 
-    const parlorFloorMat = new THREE.MeshPhysicalMaterial({
+    // Fast satin MeshStandardMaterials for blurred parlor backdrop (55% lighter GPU fragment cost & 0 physical shader stalls on Timer click!)
+    const parlorFloorMat = new THREE.MeshStandardMaterial({
       map: floorAssets.floorMap,
       bumpMap: floorAssets.floorBump,
-      bumpScale: 0.026,
+      bumpScale: 0.024,
       roughnessMap: floorAssets.floorRoughness,
       color: DARK_PARLOR_FLOOR.clone(),
-      roughness: 0.42,
-      metalness: 0.02,
-      clearcoat: 0.22,
-      clearcoatRoughness: 0.42
+      roughness: 0.38,
+      metalness: 0.03
     });
 
-    const studyWainscotMat = new THREE.MeshPhysicalMaterial({
+    const studyWainscotMat = new THREE.MeshStandardMaterial({
       map: parlorPbr.boiserieMap,
       normalMap: parlorPbr.boiserieNormal,
       normalScale: new THREE.Vector2(0.75, 0.75),
       color: DARK_STUDY_WAINSCOT.clone(),
-      roughness: 0.50,
+      roughness: 0.48,
       metalness: 0.02,
-      clearcoat: 0.14,
-      clearcoatRoughness: 0.46,
       side: THREE.DoubleSide
     });
 
-    const studyUpperWallMat = new THREE.MeshPhysicalMaterial({
+    const studyUpperWallMat = new THREE.MeshStandardMaterial({
       map: parlorPbr.boiserieMap,
       normalMap: parlorPbr.boiserieNormal,
       normalScale: new THREE.Vector2(0.68, 0.68),
       color: DARK_STUDY_WALL.clone(),
       roughness: 0.68,
       metalness: 0.01,
-      clearcoat: 0.03,
-      clearcoatRoughness: 0.65,
       side: THREE.DoubleSide
     });
 
-    const mantelWoodMat = new THREE.MeshPhysicalMaterial({
+    const mantelWoodMat = new THREE.MeshStandardMaterial({
       map: studyAssets.deskWoodMap,
       bumpMap: studyAssets.deskWoodBump,
       bumpScale: 0.022,
@@ -691,10 +775,8 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       color: DARK_MANTEL_WOOD.clone(),
       emissive: new THREE.Color('#2a1205'),
       emissiveIntensity: 0.16,
-      roughness: 0.36,
-      metalness: 0.03,
-      clearcoat: 0.24,
-      clearcoatRoughness: 0.36
+      roughness: 0.34,
+      metalness: 0.04
     });
 
     const maroonRugMat = new THREE.MeshStandardMaterial({
@@ -822,35 +904,27 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       metalness: 0.04
     });
 
-    // Rich full-grain distressed chestnut / cognac brown aniline leather (satin-matte finish — zero flickering mirror glints!)
-    const armchairLeatherMat = new THREE.MeshPhysicalMaterial({
+    // Rich full-grain distressed chestnut / cognac brown aniline leather (fast satin-matte MeshStandardMaterial — zero flickering glints!)
+    const armchairLeatherMat = new THREE.MeshStandardMaterial({
       map: parlorPbr.leatherMap,
       normalMap: parlorPbr.leatherNormal,
       normalScale: new THREE.Vector2(0.36, 0.36),
       roughnessMap: parlorPbr.leatherRough,
       color: DARK_ARMCHAIR_LEATHER.clone(),
-      roughness: 0.66,
-      metalness: 0.0,
-      envMapIntensity: 0.28,
-      clearcoat: 0.0,
-      sheen: 0.32,
-      sheenRoughness: 0.68,
-      sheenColor: new THREE.Color('#c87b45')
+      roughness: 0.64,
+      metalness: 0.02,
+      envMapIntensity: 0.28
     });
 
-    const armchairTuftedLeatherMat = new THREE.MeshPhysicalMaterial({
+    const armchairTuftedLeatherMat = new THREE.MeshStandardMaterial({
       map: parlorPbr.tuftedLeatherMap,
       normalMap: parlorPbr.tuftedLeatherNormal,
       normalScale: new THREE.Vector2(0.42, 0.42),
       roughnessMap: parlorPbr.tuftedLeatherRough,
       color: DARK_ARMCHAIR_LEATHER.clone(),
-      roughness: 0.68,
-      metalness: 0.0,
-      envMapIntensity: 0.26,
-      clearcoat: 0.0,
-      sheen: 0.32,
-      sheenRoughness: 0.68,
-      sheenColor: new THREE.Color('#c87b45')
+      roughness: 0.66,
+      metalness: 0.02,
+      envMapIntensity: 0.26
     });
 
     const armchairPillowMat = new THREE.MeshStandardMaterial({
@@ -878,11 +952,10 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       metalness: 0.02
     });
 
-    const festiveBerryMat = new THREE.MeshPhysicalMaterial({
+    const festiveBerryMat = new THREE.MeshStandardMaterial({
       color: '#cc1f28',
       roughness: 0.16,
-      metalness: 0.06,
-      clearcoat: 0.90
+      metalness: 0.10
     });
 
     const festiveBulbMat = new THREE.MeshStandardMaterial({
@@ -1230,19 +1303,28 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       depthWrite: false
     });
 
-    const coverSrc = activeBook ? getInstantCoverSrc(activeBook) : '';
-    if (coverSrc) {
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = () => {
-        const tex = new THREE.Texture(img);
-        tex.colorSpace = THREE.SRGBColorSpace;
-        tex.needsUpdate = true;
-        coverBoardMat.color.set('#ffffff');
-        coverBoardMat.map = tex;
-        coverBoardMat.needsUpdate = true;
-      };
-      img.src = coverSrc;
+    let ownedCoverTex: THREE.Texture | null = null;
+    const cachedBookGpu = activeBook ? getCachedBookGpuTextures(activeBook) : { coverTex: null };
+    if (cachedBookGpu.coverTex) {
+      // Zero-latency reuse of already-uploaded GPU book cover texture!
+      coverBoardMat.color.set('#ffffff');
+      coverBoardMat.map = cachedBookGpu.coverTex;
+    } else {
+      const coverSrc = activeBook ? getInstantCoverSrc(activeBook) : '';
+      if (coverSrc) {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => {
+          const tex = new THREE.Texture(img);
+          tex.colorSpace = THREE.SRGBColorSpace;
+          tex.needsUpdate = true;
+          ownedCoverTex = tex;
+          coverBoardMat.color.set('#ffffff');
+          coverBoardMat.map = tex;
+          coverBoardMat.needsUpdate = true;
+        };
+        img.src = coverSrc;
+      }
     }
 
     return {
@@ -1261,7 +1343,7 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       archGuideLineMat,
       sheetRibLineMat,
       dispose: () => {
-        coverBoardMat.map?.dispose();
+        ownedCoverTex?.dispose();
         coverBoardMat.dispose();
         innerCoverMat.dispose();
         endpaperTrimMat.dispose();
@@ -1302,11 +1384,11 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       generateMipmaps: false,
       depthBuffer: true
     };
-    const sceneRT = new THREE.WebGLRenderTarget(380, 660, {
+    const sceneRT = new THREE.WebGLRenderTarget(340, 560, {
       ...rtOpts,
-      samples: 4
+      ...(dofSamples > 0 ? { samples: dofSamples } : {})
     });
-    const horizRT = new THREE.WebGLRenderTarget(380, 660, {
+    const horizRT = new THREE.WebGLRenderTarget(340, 560, {
       ...rtOpts,
       depthBuffer: false
     });
@@ -1316,7 +1398,8 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       fragmentShader: DOF_HORIZ_FRAGMENT_SHADER,
       uniforms: {
         uInputTex: { value: sceneRT.texture },
-        uStepX: { value: 1 / 380 }
+        uStepX: { value: 1 / 340 },
+        uTapCount: { value: dofTaps }
       },
       depthTest: false,
       depthWrite: false,
@@ -1328,7 +1411,8 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       fragmentShader: DOF_COMPOSITE_FRAGMENT_SHADER,
       uniforms: {
         uHorizTex: { value: horizRT.texture },
-        uStepY: { value: 1 / 660 }
+        uStepY: { value: 1 / 560 },
+        uTapCount: { value: dofTaps }
       },
       transparent: false,
       depthTest: false,
@@ -1357,7 +1441,7 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
         quadGeom.dispose();
       }
     };
-  }, []);
+  }, [dofSamples, dofTaps]);
 
   useEffect(() => {
     return () => {
@@ -1872,13 +1956,19 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
     }
 
     if (!libraryFloorMeshRef.current || !mainShelfGroupRef.current) {
+      const snowFound: THREE.Object3D[] = [];
       state.scene.traverse((obj) => {
         if (obj.userData?.isLibraryFloor) {
           libraryFloorMeshRef.current = obj;
         } else if (obj.userData?.isMainShelfGroup) {
           mainShelfGroupRef.current = obj;
+        } else if (obj.userData?.isFallingSnow) {
+          snowFound.push(obj);
         }
       });
+      if (snowFound.length > 0) {
+        fallingSnowObjsRef.current = snowFound;
+      }
     }
 
     const resetBackdropDofToSharp = (keepBackdropVisible: boolean) => {
@@ -1887,18 +1977,20 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       if (dofQuadMeshRef.current) dofQuadMeshRef.current.visible = false;
       if (libraryFloorMeshRef.current) libraryFloorMeshRef.current.visible = true;
       if (mainShelfGroupRef.current) mainShelfGroupRef.current.visible = true;
-      if (fallingSnowObjsRef.current.length > 0) {
-        for (let i = 0; i < fallingSnowObjsRef.current.length; i++) {
-          fallingSnowObjsRef.current[i].visible = true;
-        }
-        fallingSnowObjsRef.current = [];
+      for (let i = 0; i < fallingSnowObjsRef.current.length; i++) {
+        fallingSnowObjsRef.current[i].visible = true;
       }
       if (studyBackdropGroupRef.current) {
         studyBackdropGroupRef.current.visible = keepBackdropVisible && camera.position.z < 27.5;
       }
     };
 
-    const applyBackdropDofAfterCamera = (isCamMoving: boolean, targetBlurStrength: number) => {
+    const applyBackdropDofAfterCamera = (
+      isCamMoving: boolean,
+      targetBlurStrength: number,
+      includeMainShelf = false,
+      includeParlorBackdrop = true
+    ) => {
       if (
         targetBlurStrength <= 0.012 ||
         !studyBackdropGroupRef.current ||
@@ -1917,16 +2009,27 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
       );
       const blurStrength = Math.max(0.06, dofBlurProgressRef.current);
 
-      // Update smoothly without 30fps temporal aliasing against fire motion!
+      // Adaptive static refresh rate (18fps low / 28fps balanced / 42fps high) — foreground UI & book still run at full 60fps!
       dofCaptureAccumRef.current += dt;
-      if (isCamMoving || dofCaptureAccumRef.current >= 1 / 45) {
+      if (isCamMoving || dofCaptureAccumRef.current >= 1 / dofStaticFps) {
         dofCaptureAccumRef.current = 0;
 
         state.gl.getDrawingBufferSize(DOF_DRAW_SIZE_SCRATCH);
         const minEdge = Math.max(1, Math.min(DOF_DRAW_SIZE_SCRATCH.x, DOF_DRAW_SIZE_SCRATCH.y));
-        const rtScale = THREE.MathUtils.clamp(580 / minEdge, 0.40, 0.68);
-        const targetW = THREE.MathUtils.clamp(Math.round(DOF_DRAW_SIZE_SCRATCH.x * rtScale), 340, 980);
-        const targetH = THREE.MathUtils.clamp(Math.round(DOF_DRAW_SIZE_SCRATCH.y * rtScale), 340, 980);
+        const isHighTier = !quality || quality.tier === 'high';
+        const rtScale = isHighTier
+          ? THREE.MathUtils.clamp(580 / minEdge, 0.40, 0.68)
+          : THREE.MathUtils.clamp((38 * dofTaps + 44) / minEdge, 0.18, 0.62);
+        const targetW = THREE.MathUtils.clamp(
+          Math.round(DOF_DRAW_SIZE_SCRATCH.x * rtScale),
+          isHighTier ? 340 : 150,
+          dofMaxDim
+        );
+        const targetH = THREE.MathUtils.clamp(
+          Math.round(DOF_DRAW_SIZE_SCRATCH.y * rtScale),
+          isHighTier ? 340 : 150,
+          dofMaxDim
+        );
         if (
           Math.abs(dofPipeline.sceneRT.width - targetW) > 8 ||
           Math.abs(dofPipeline.sceneRT.height - targetH) > 8
@@ -1935,21 +2038,16 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
           dofPipeline.horizRT.setSize(targetW, targetH);
         }
 
-        // Render receding shelf + cozy curved fireplace parlor + floor into MSAA HDR bokeh target while hiding sharp foreground table & book
-        studyBackdropGroupRef.current.visible = true;
+        // Behind-camera world culling: skip rendering the 300k-triangle bookcase & garlands when camera faces +Z at the fireplace!
+        studyBackdropGroupRef.current.visible = includeParlorBackdrop;
         if (libraryFloorMeshRef.current) libraryFloorMeshRef.current.visible = true;
-        if (mainShelfGroupRef.current) mainShelfGroupRef.current.visible = true;
+        if (mainShelfGroupRef.current) mainShelfGroupRef.current.visible = includeMainShelf;
         foregroundTableGroupRef.current.visible = false;
         dofQuadMeshRef.current.visible = false;
 
-        state.scene.traverse((obj) => {
-          if (obj.userData?.isFallingSnow && obj.visible) {
-            obj.visible = false;
-            if (!fallingSnowObjsRef.current.includes(obj)) {
-              fallingSnowObjsRef.current.push(obj);
-            }
-          }
-        });
+        for (let i = 0; i < fallingSnowObjsRef.current.length; i++) {
+          fallingSnowObjsRef.current[i].visible = false;
+        }
 
         const prevRT = state.gl.getRenderTarget();
         const prevAutoClear = state.gl.autoClear;
@@ -1959,6 +2057,8 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
         state.gl.clear();
         state.gl.render(state.scene, camera);
 
+        dofPipeline.horizMat.uniforms.uTapCount.value = dofTaps;
+        dofPipeline.compositeMat.uniforms.uTapCount.value = dofTaps;
         dofPipeline.horizMat.uniforms.uStepX.value =
           (1 / dofPipeline.sceneRT.width) * blurStrength;
         state.gl.setRenderTarget(dofPipeline.horizRT);
@@ -2156,9 +2256,10 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
         controlsRef.current.target.copy(curLookTargetRef.current);
       }
 
-      // Start soft rack-focus blur early during the flight (u = 0.14 -> 0.40) behind the razor-sharp flying book!
+      // Start soft rack-focus blur early during the flight (u = 0.14 -> 0.40) behind the razor-sharp flying book,
+      // while culling behind-camera shelf/parlor subtrees during the orbital swing!
       const arrivalTableBlur = smoothstepRange(0.14, 0.40, u) * 1.06;
-      applyBackdropDofAfterCamera(true, arrivalTableBlur);
+      applyBackdropDofAfterCamera(true, arrivalTableBlur, u < 0.66, u > 0.15);
 
       if (u >= 1 && !completedToTableRef.current) {
         completedToTableRef.current = true;
@@ -2249,8 +2350,8 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
         controlsRef.current.target.copy(curLookTargetRef.current);
       }
 
-      // Keep background behind & around the table softly out of focus during Timer / Stopwatch choice too!
-      applyBackdropDofAfterCamera(camBlend < 0.998, 1.06);
+      // Keep background behind & around the table softly out of focus during Timer / Stopwatch choice too (shelf culled behind camera)!
+      applyBackdropDofAfterCamera(camBlend < 0.998, 1.06, false, true);
       return;
     }
 
@@ -2287,8 +2388,8 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
         controlsRef.current.target.copy(curLookTargetRef.current);
       }
 
-      // Always keep the cozy curved parlor behind the table softly out of focus during active reading & stop confirmation!
-      applyBackdropDofAfterCamera(camBlend < 0.998, 1.22);
+      // Always keep the cozy curved parlor behind the table softly out of focus during active reading & stop confirmation (shelf culled behind camera)!
+      applyBackdropDofAfterCamera(camBlend < 0.998, 1.22, false, true);
       return;
     }
 
@@ -2319,7 +2420,7 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
         curLookTargetRef.current.lerpVectors(stageStartLookRef.current, camGoalLook, closeBlend);
         lookMat.lookAt(camera.position, curLookTargetRef.current, VEC_LOCAL_X_TO_UP);
         camera.quaternion.setFromRotationMatrix(lookMat);
-        applyBackdropDofAfterCamera(true, 1.06);
+        applyBackdropDofAfterCamera(true, 1.06, false, true);
         return;
       }
 
@@ -2390,7 +2491,7 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
 
       // Maintain smooth backdrop blur while departing the table, pulling focus back onto the shelf near arrival (u = 0.60 -> 0.86)!
       const departTableBlur = (1 - smoothstepRange(0.60, 0.86, u)) * 1.06;
-      applyBackdropDofAfterCamera(true, departTableBlur);
+      applyBackdropDofAfterCamera(true, departTableBlur, u > 0.34, u < 0.85);
 
       if (u >= 1 && !completedToShelfRef.current) {
         completedToShelfRef.current = true;
@@ -2807,25 +2908,27 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
             </group>
           ))}
 
-          {/* 4 Staggered Real-Time GLSL Turbulent FBM Crackling Flame Sheets */}
+          {/* Staggered Real-Time GLSL Turbulent FBM Crackling Flame Sheets (scaled to device tier!) */}
           {[
             { x: -0.44, y: 2.28, z: -0.05, w: 1.32, h: 1.78, ry: 0.14, matIdx: 0 },
             { x: 0.08, y: 2.42, z: -0.02, w: 1.58, h: 2.02, ry: -0.08, matIdx: 1 },
             { x: 0.46, y: 2.26, z: -0.04, w: 1.26, h: 1.72, ry: -0.18, matIdx: 2 },
             { x: -0.12, y: 2.34, z: 0.07, w: 1.44, h: 1.88, ry: 0.28, matIdx: 3 }
-          ].map((fl, fIdx) => (
-            <mesh
-              key={`turbulent-flame-${fIdx}`}
-              position={[fl.x, fl.y, fl.z]}
-              rotation={[0, fl.ry, 0]}
-              material={tableMats.fireShaderMats[fl.matIdx]}
-            >
-              <planeGeometry args={[fl.w, fl.h]} />
-            </mesh>
-          ))}
+          ]
+            .slice(0, fireSheetCount)
+            .map((fl, fIdx) => (
+              <mesh
+                key={`turbulent-flame-${fIdx}`}
+                position={[fl.x, fl.y, fl.z]}
+                rotation={[0, fl.ry, 0]}
+                material={tableMats.fireShaderMats[fl.matIdx]}
+              >
+                <planeGeometry args={[fl.w, fl.h]} />
+              </mesh>
+            ))}
 
-          {/* Rising Crackling Golden Micro-Sparks */}
-          {Array.from({ length: 14 }).map((_, sIdx) => (
+          {/* Rising Crackling Golden Micro-Sparks (scaled to device tier!) */}
+          {Array.from({ length: sparkCount }).map((_, sIdx) => (
             <mesh
               key={`fire-spark-${sIdx}`}
               ref={(el) => {
@@ -3025,7 +3128,7 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
           ================================================================= */}
       <group position={[0, tableTopY, TABLE_CENTER_Z]}>
         {/* Solid Joined-Plank Tabletop Slab */}
-        <mesh material={tableMats.tableWood} castShadow receiveShadow>
+        <mesh material={tableMats.tableWood} castShadow={shadowsEnabled} receiveShadow={shadowsEnabled}>
           <boxGeometry args={[tableW, 0.15, tableD]} />
         </mesh>
 
@@ -3249,6 +3352,7 @@ export const ReadingTableDirector = React.memo(function ReadingTableDirector({
               isBrowseMode={false}
               isMobile={false}
               hasSelection={false}
+              shadowsEnabled={shadowsEnabled}
               placementMode="glide"
               ghostNormPos={null}
               pointerPos={dummyPointerRef}

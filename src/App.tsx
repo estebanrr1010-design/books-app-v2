@@ -65,6 +65,16 @@ import {
   readInitialFestiveSkinEnabled
 } from './scene/festiveSkinUtils';
 import {
+  AdaptivePerformanceGovernor,
+  detectHardwareQualityTier,
+  getQualityProfile,
+  loadGraphicsPreference,
+  saveGraphicsPreference,
+  setGlobalActiveQualityTier,
+  type GraphicsPreference,
+  type QualityTier
+} from './scene/devicePerformance';
+import {
   cancelBackgroundReadingTimerPush,
   computeReadingStreakStats,
   detectUnlockedMilestone,
@@ -106,7 +116,7 @@ function formatChronometerDigits(totalSec: number): string {
   return `${mm}:${ss}`;
 }
 
-const APP_BUILD_VERSION = 'v2.10.0';
+const APP_BUILD_VERSION = 'v2.10.1';
 
 function detectIsIOSDevice(): boolean {
   if (typeof window === 'undefined') return false;
@@ -374,6 +384,25 @@ function MainShelfApp() {
   const [roomInitialFocus, setRoomInitialFocus] = useState<ReadingRoomFocusTarget | null>(null);
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [lampMood, setLampMood] = useState<LampMood>('warm');
+  const [graphicsPref, setGraphicsPref] = useState<GraphicsPreference>(() => loadGraphicsPreference());
+  const [autoQualityTier, setAutoQualityTier] = useState<QualityTier>(() => {
+    const detected = detectHardwareQualityTier();
+    const initialPref = loadGraphicsPreference();
+    setGlobalActiveQualityTier(initialPref === 'auto' ? detected : initialPref);
+    return detected;
+  });
+  const effectiveQualityTier: QualityTier =
+    graphicsPref === 'auto' ? autoQualityTier : graphicsPref;
+  setGlobalActiveQualityTier(effectiveQualityTier);
+
+  const handleAutoDowngradeTier = useCallback((nextTier: QualityTier) => {
+    setGlobalActiveQualityTier(nextTier);
+    setAutoQualityTier((prev) => {
+      if (prev === 'low') return prev;
+      if (prev === 'balanced' && nextTier === 'high') return prev;
+      return nextTier;
+    });
+  }, []);
   // Book tilt next to the bookend is OFF by default and controlled from Settings!
   const [bookTiltEnabled, setBookTiltEnabled] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -762,8 +791,20 @@ function MainShelfApp() {
         return;
       }
 
+      const prevDisplaySec =
+        chronoMode === 'timer'
+          ? Math.max(0, Math.ceil(timerGoalSeconds - elapsedSecondsRef.current))
+          : Math.floor(elapsedSecondsRef.current);
+      const nextDisplaySec =
+        chronoMode === 'timer'
+          ? Math.max(0, Math.ceil(timerGoalSeconds - next))
+          : Math.floor(next);
+
       elapsedSecondsRef.current = next;
-      setElapsedSeconds(next);
+      // Only trigger full React UI & Lock Screen reconciliation when the visible whole second changes (1Hz instead of 5Hz!)
+      if (nextDisplaySec !== prevDisplaySec) {
+        setElapsedSeconds(next);
+      }
     }, 200);
     return () => window.clearInterval(id);
   }, [
@@ -1136,6 +1177,10 @@ function MainShelfApp() {
   }, [theme]);
 
   const isMobile = windowWidth <= 680;
+  const qualityProfile = useMemo(
+    () => getQualityProfile(effectiveQualityTier, isMobile),
+    [effectiveQualityTier, isMobile]
+  );
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const controlsRef = useRef<any>(null);
@@ -1989,29 +2034,39 @@ function MainShelfApp() {
   );
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const w = rect.width || window.innerWidth || 1;
-    const h = rect.height || windowHeight || window.innerHeight || 1;
-    const x = ((e.clientX - rect.left) / w) * 2 - 1;
-    const y = -((e.clientY - rect.top) / h) * 2 + 1;
-    pointerPos.current = { x, y };
+    if (!isHoldingPlacingBook) return;
+    const w = windowWidth || window.innerWidth || 1;
+    const h = windowHeight || window.innerHeight || 1;
+    pointerPos.current = {
+      x: (e.clientX / w) * 2 - 1,
+      y: -(e.clientY / h) * 2 + 1
+    };
   };
 
   const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!isHoldingPlacingBook) return;
     if (e.touches.length > 0) {
       const touch = e.touches[0];
-      const rect = e.currentTarget.getBoundingClientRect();
-      const w = rect.width || window.innerWidth || 1;
-      const h = rect.height || windowHeight || window.innerHeight || 1;
-      const x = ((touch.clientX - rect.left) / w) * 2 - 1;
-      const y = -((touch.clientY - rect.top) / h) * 2 + 1;
-      pointerPos.current = { x, y };
+      const w = windowWidth || window.innerWidth || 1;
+      const h = windowHeight || window.innerHeight || 1;
+      pointerPos.current = {
+        x: (touch.clientX / w) * 2 - 1,
+        y: -(touch.clientY / h) * 2 + 1
+      };
     }
   };
 
-  // Glossy transparent warm glass surfaces (with subtle champagne-gold trim when Festive Skin is ON!)
+  // Glossy transparent warm glass surfaces (adapts backdrop-filter cost on low-tier GPUs to prevent compositor stalls!)
   const isLight = theme === 'light';
-  const uiPillBg = isLight ? 'rgba(28, 24, 21, 0.86)' : 'rgba(22, 19, 17, 0.66)';
+  const uiBackdropFilter = qualityProfile.glassBackdropFilter;
+  const isLowGlass = uiBackdropFilter === 'none';
+  const uiPillBg = isLight
+    ? isLowGlass
+      ? 'rgba(28, 24, 21, 0.93)'
+      : 'rgba(28, 24, 21, 0.86)'
+    : isLowGlass
+    ? 'rgba(22, 19, 17, 0.88)'
+    : 'rgba(22, 19, 17, 0.66)';
   const uiPillBorder = isFestiveSkin
     ? isLight
       ? '1px solid rgba(223, 180, 106, 0.36)'
@@ -2028,8 +2083,8 @@ function MainShelfApp() {
     height: 52,
     borderRadius: '50%',
     background: uiPillBg,
-    backdropFilter: 'blur(30px) saturate(210%)',
-    WebkitBackdropFilter: 'blur(30px) saturate(210%)',
+    backdropFilter: uiBackdropFilter,
+    WebkitBackdropFilter: uiBackdropFilter,
     border: uiPillBorder,
     boxShadow: uiPillShadow,
     color: '#ffffff',
@@ -2329,7 +2384,8 @@ function MainShelfApp() {
               alignItems: 'center',
               gap: 6,
               background: uiPillBg,
-              backdropFilter: 'blur(28px) saturate(200%)',
+              backdropFilter: uiBackdropFilter,
+              WebkitBackdropFilter: uiBackdropFilter,
               border: uiPillBorder,
               height: 40,
               padding: '0 13px',
@@ -2453,7 +2509,8 @@ function MainShelfApp() {
             gap: 3,
             padding: 4,
             background: uiPillBg,
-            backdropFilter: 'blur(28px) saturate(200%)',
+            backdropFilter: uiBackdropFilter,
+            WebkitBackdropFilter: uiBackdropFilter,
             border: uiPillBorder,
             borderRadius: 999,
             boxShadow: uiPillShadow
@@ -2601,7 +2658,8 @@ function MainShelfApp() {
             fontWeight: 600,
             fontSize: 13.5,
             cursor: 'pointer',
-            backdropFilter: 'blur(28px) saturate(200%)',
+            backdropFilter: uiBackdropFilter,
+            WebkitBackdropFilter: uiBackdropFilter,
             boxShadow: uiPillShadow,
             display: 'flex',
             alignItems: 'center',
@@ -6039,6 +6097,75 @@ function MainShelfApp() {
                 </button>
               </div>
 
+              {/* Adaptive Device Graphics Selector (Auto by default + Manual override) */}
+              <div
+                style={{
+                  background: 'rgba(255, 248, 240, 0.04)',
+                  border: '1px solid rgba(255, 248, 240, 0.10)',
+                  borderRadius: 12,
+                  padding: '9px 11px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 7
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: 12, fontWeight: 600 }}>⚡ Graphics</span>
+                  <span style={{ fontSize: 10.5, color: '#a39a90', fontWeight: 600 }}>
+                    {graphicsPref === 'auto'
+                      ? `Auto (${effectiveQualityTier === 'high' ? 'High' : effectiveQualityTier === 'balanced' ? 'Med' : 'Fast'})`
+                      : effectiveQualityTier === 'high'
+                      ? 'High'
+                      : effectiveQualityTier === 'balanced'
+                      ? 'Balanced'
+                      : 'Fast'}
+                  </span>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 5 }}>
+                  {(
+                    [
+                      { id: 'auto', label: 'Auto' },
+                      { id: 'low', label: 'Fast' },
+                      { id: 'balanced', label: 'Med' },
+                      { id: 'high', label: 'High' }
+                    ] as Array<{ id: GraphicsPreference; label: string }>
+                  ).map((opt) => {
+                    const active = graphicsPref === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        onClick={() => {
+                          audioManager.playButtonHum();
+                          setGraphicsPref(opt.id);
+                          saveGraphicsPreference(opt.id);
+                          if (opt.id === 'auto') {
+                            const detected = detectHardwareQualityTier();
+                            setAutoQualityTier(detected);
+                            setGlobalActiveQualityTier(detected);
+                          } else {
+                            setGlobalActiveQualityTier(opt.id);
+                          }
+                        }}
+                        style={{
+                          padding: '4.5px 0',
+                          borderRadius: 8,
+                          border: active
+                            ? '1px solid rgba(132, 169, 140, 0.52)'
+                            : '1px solid rgba(255, 248, 240, 0.14)',
+                          background: active ? 'rgba(132, 169, 140, 0.25)' : 'transparent',
+                          color: active ? '#dcf0e0' : '#a39a90',
+                          fontSize: 10.5,
+                          fontWeight: 600,
+                          cursor: 'pointer'
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div
                 style={{
                   background: 'rgba(255, 248, 240, 0.04)',
@@ -6261,18 +6388,14 @@ function MainShelfApp() {
       >
         <Canvas
           frameloop={activeTab === 'shelf' && !isDocHidden ? 'always' : 'never'}
-          dpr={[
-            1,
-            Math.min(
-              typeof window !== 'undefined' ? window.devicePixelRatio : 1,
-              isMobile ? 2.0 : 2.25
-            )
-          ]}
+          dpr={qualityProfile.initialDpr}
           camera={{ position: [0, 0.15, 9.94], fov: 45 }}
-          shadows
+          shadows={qualityProfile.shadowsEnabled}
           gl={{
             powerPreference: 'high-performance',
-            antialias: true,
+            antialias: qualityProfile.antialias,
+            stencil: false,
+            depth: true,
             toneMapping: THREE.ACESFilmicToneMapping,
             toneMappingExposure: 1.18
           }}
@@ -6295,10 +6418,25 @@ function MainShelfApp() {
             if (isSettingsOpen) setIsSettingsOpen(false);
           }}
         >
+          <AdaptivePerformanceGovernor
+            preference={graphicsPref}
+            profile={qualityProfile}
+            isMobile={isMobile}
+            isHeavyTransition={
+              isSelected ||
+              isDeletingBook ||
+              isTableActive ||
+              isBrowseMode ||
+              isHoldingPlacingBook
+            }
+            onAutoDowngradeTier={handleAutoDowngradeTier}
+          />
+
           <SceneThemeController
             theme={theme}
             themeProgressRef={themeProgressRef}
-            shadowActivityKey={`${books.length}:${totalShelves}:${selectedId ?? 'n'}:${hoveredBookId ?? 'n'}:${highlightedBookId ?? 'n'}:${isHoldingPlacingBook ? `${hoveredPlacement?.row ?? 0}-${hoveredPlacement?.slot ?? 0}` : '0'}:DEL${isDeletingBook ? '1' : '0'}:${isTableActive ? tableStage : '0'}:${isBookOpen ? openPageIndex : 'c'}:${bookTiltEnabled ? 't' : 'f'}:${isFestiveSkin ? 'xmas' : 'std'}:${lampMood}:${theme}`}
+            shadowsEnabled={qualityProfile.shadowsEnabled}
+            shadowActivityKey={`${books.length}:${totalShelves}:${isHoldingPlacingBook ? `${hoveredPlacement?.row ?? 0}-${hoveredPlacement?.slot ?? 0}` : '0'}:${bookTiltEnabled ? 't' : 'f'}:${isFestiveSkin ? 'xmas' : 'std'}:${lampMood}:${theme}`}
           />
 
           <CameraController
@@ -6322,6 +6460,7 @@ function MainShelfApp() {
             isSelected={isSelected}
             isMobile={isMobile}
             lampMood={lampMood}
+            quality={qualityProfile}
             onToggleLampMood={handleToggleLampMood}
             themeProgressRef={themeProgressRef}
           />
@@ -6330,14 +6469,20 @@ function MainShelfApp() {
             active={isSelected}
             fastDismiss={isDeletingBook || isTableActive}
             softDim={true}
+            quality={qualityProfile}
             themeProgressRef={themeProgressRef}
           />
           <group userData={{ isMainShelfGroup: true }}>
-          <ArchitecturalBookcase shelfCount={totalShelves} themeProgressRef={themeProgressRef} />
+          <ArchitecturalBookcase
+            shelfCount={totalShelves}
+            quality={qualityProfile}
+            themeProgressRef={themeProgressRef}
+          />
 
           {isFestiveSkin && (
             <FestiveHolidaySkin
               totalShelves={totalShelves}
+              quality={qualityProfile}
               themeProgressRef={themeProgressRef}
             />
           )}
@@ -6352,6 +6497,7 @@ function MainShelfApp() {
                 isRelaxedLean={bookTiltEnabled && (relaxedRows[be.row] ?? true)}
                 isFestive={isFestiveSkin}
                 interactive={!isSelected && !isTableActive}
+                quality={qualityProfile}
                 onToggleLean={handleToggleRowLean}
               />
             ))}
@@ -6419,6 +6565,7 @@ function MainShelfApp() {
                   isMobile={isMobile}
                   hasSelection={selectedId !== null}
                   keepShelfVisibleOnSelect={true}
+                  shadowsEnabled={qualityProfile.shadowsEnabled}
                   livePosesRef={liveBookPosesRef}
                   placementMode={placementMode}
                   ghostNormPos={ghostNormPos}
@@ -6447,6 +6594,7 @@ function MainShelfApp() {
             totalShelves={totalShelves}
             neutralCamZ={adaptiveNeutralShelfCamZ}
             isFestive={isFestiveSkin}
+            quality={qualityProfile}
             themeProgressRef={themeProgressRef}
             controlsRef={controlsRef}
             onFlightToTableComplete={() => setTableStage('choosing-mode')}

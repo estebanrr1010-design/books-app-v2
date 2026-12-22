@@ -9,6 +9,36 @@ import {
 } from '../books/bookUtils';
 import { getSharedLightPoolTexture, getSharedPaperGrainBumpTexture } from './pbrAssets';
 import { getSharedPineBoughTexture } from './festiveSkinUtils';
+import type { QualityProfile } from './devicePerformance';
+
+/**
+ * Lightweight zero-dependency BufferGeometry merger (converts indexed geometries to non-indexed
+ * position + normal buffers so 15+ small static bronze sub-meshes draw in 1 single WebGL draw call!).
+ */
+function mergeStaticPositionNormalGeometries(geoms: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const nonIndexed = geoms.map((g) => (g.index ? g.toNonIndexed() : g));
+  let totalVerts = 0;
+  for (const g of nonIndexed) {
+    totalVerts += g.attributes.position.count;
+  }
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  let offset = 0;
+  for (let i = 0; i < nonIndexed.length; i++) {
+    const g = nonIndexed[i];
+    const pArr = g.attributes.position.array as Float32Array;
+    positions.set(pArr, offset);
+    if (g.attributes.normal) {
+      normals.set(g.attributes.normal.array as Float32Array, offset);
+    }
+    offset += pArr.length;
+    if (g !== geoms[i]) g.dispose();
+  }
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  return merged;
+}
 
 // Cached procedural snowflake bokeh texture (created once, zero runtime allocation)
 let cachedSnowflakeTexture: THREE.CanvasTexture | null = null;
@@ -200,26 +230,42 @@ function createSnowdriftStripGeometry(
  * Replaces the standard brass sphere/fin on ShelfBookend while Festive Skin is active.
  */
 export const BronzeChristmasTreeBookend = React.memo(function BronzeChristmasTreeBookend({
-  baseMat
+  baseMat,
+  useClearcoat = false,
+  shadowsEnabled = true
 }: {
   baseMat: THREE.MeshStandardMaterial;
+  useClearcoat?: boolean;
+  shadowsEnabled?: boolean;
 }) {
   const paperBump = useMemo(() => getSharedPaperGrainBumpTexture(), []);
 
   const bronzeMats = useMemo(() => {
-    const antiqueBronze = new THREE.MeshPhysicalMaterial({
-      color: '#9e6b3b',
-      metalness: 0.88,
-      roughness: 0.30,
-      clearcoat: 0.28,
-      clearcoatRoughness: 0.30
-    });
-    const champagneBronze = new THREE.MeshPhysicalMaterial({
-      color: '#dfb673',
-      metalness: 0.93,
-      roughness: 0.18,
-      clearcoat: 0.35
-    });
+    const antiqueBronze = useClearcoat
+      ? new THREE.MeshPhysicalMaterial({
+          color: '#9e6b3b',
+          metalness: 0.88,
+          roughness: 0.30,
+          clearcoat: 0.28,
+          clearcoatRoughness: 0.30
+        })
+      : new THREE.MeshStandardMaterial({
+          color: '#9e6b3b',
+          metalness: 0.88,
+          roughness: 0.28
+        });
+    const champagneBronze = useClearcoat
+      ? new THREE.MeshPhysicalMaterial({
+          color: '#dfb673',
+          metalness: 0.93,
+          roughness: 0.18,
+          clearcoat: 0.35
+        })
+      : new THREE.MeshStandardMaterial({
+          color: '#dfb673',
+          metalness: 0.93,
+          roughness: 0.18
+        });
     const snowFrost = new THREE.MeshStandardMaterial({
       color: '#f3f2ee',
       bumpMap: paperBump,
@@ -237,28 +283,71 @@ export const BronzeChristmasTreeBookend = React.memo(function BronzeChristmasTre
         snowFrost.dispose();
       }
     };
-  }, [paperBump]);
+  }, [paperBump, useClearcoat]);
 
+  // Pre-merge all antique-bronze body parts into 1 geometry & all 14 baubles + star into 1 geometry (24 -> 4 draw calls!)
   const treeGeoms = useMemo(() => {
+    const treeX = 0.29;
+    const treeZ = 0.10;
+    const treeY = 0.07;
+
+    const spinePlate = new THREE.BoxGeometry(0.038, 0.80, 0.86);
+    spinePlate.translate(0.015, 0.42, -0.05);
+
+    const collar = new THREE.CylinderGeometry(0.085, 0.11, 0.09, 14);
+    collar.translate(treeX, treeY + 0.045, treeZ);
+
+    const trunk = new THREE.CylinderGeometry(0.052, 0.064, 0.14, 12);
+    trunk.translate(treeX, treeY + 0.13, treeZ);
+
     const tier1 = createScallopedFirTierGeometry(0.28, 0.06, 0.38, 9);
+    tier1.translate(treeX, treeY + 0.34, treeZ);
+
     const tier2 = createScallopedFirTierGeometry(0.23, 0.05, 0.34, 9);
+    tier2.rotateY(0.35);
+    tier2.translate(treeX, treeY + 0.60, treeZ);
+
     const tier3 = createScallopedFirTierGeometry(0.175, 0.04, 0.30, 8);
+    tier3.rotateY(0.7);
+    tier3.translate(treeX, treeY + 0.84, treeZ);
+
     const tier4 = createScallopedFirTierGeometry(0.115, 0.012, 0.25, 7);
+    tier4.rotateY(1.05);
+    tier4.translate(treeX, treeY + 1.05, treeZ);
+
+    const bodyParts = [spinePlate, collar, trunk, tier1, tier2, tier3, tier4];
+    const mergedTreeBody = mergeStaticPositionNormalGeometries(bodyParts);
+    bodyParts.forEach((g) => g.dispose());
+
+    const accentParts: THREE.BufferGeometry[] = [];
+    const rings = [
+      { y: 0.22, r: 0.245, count: 5, phase: 0.2 },
+      { y: 0.49, r: 0.195, count: 5, phase: 0.85 },
+      { y: 0.75, r: 0.145, count: 4, phase: 0.4 }
+    ];
+    for (const rg of rings) {
+      for (let k = 0; k < rg.count; k++) {
+        const a = (k / rg.count) * Math.PI * 2 + rg.phase;
+        const bead = new THREE.SphereGeometry(0.022, 8, 8);
+        bead.translate(treeX + Math.cos(a) * rg.r, treeY + rg.y, treeZ + Math.sin(a) * rg.r);
+        accentParts.push(bead);
+      }
+    }
     const star = createFivePointStarGeometry(0.105, 0.044, 0.030);
+    star.translate(treeX, treeY + 1.25, treeZ);
+    accentParts.push(star);
+
+    const mergedAccents = mergeStaticPositionNormalGeometries(accentParts);
+    accentParts.forEach((g) => g.dispose());
+
     const plinthSnow = createSnowdriftStripGeometry(0.36, 0.28, 0.038, 2.4);
     return {
-      tier1,
-      tier2,
-      tier3,
-      tier4,
-      star,
+      mergedTreeBody,
+      mergedAccents,
       plinthSnow,
       dispose: () => {
-        tier1.dispose();
-        tier2.dispose();
-        tier3.dispose();
-        tier4.dispose();
-        star.dispose();
+        mergedTreeBody.dispose();
+        mergedAccents.dispose();
         plinthSnow.dispose();
       }
     };
@@ -271,109 +360,27 @@ export const BronzeChristmasTreeBookend = React.memo(function BronzeChristmasTre
     };
   }, [bronzeMats, treeGeoms]);
 
-  // Tiny cast-bronze ornament beads perched around the scalloped fir tiers
-  const ornamentOffsets = useMemo(() => {
-    const pts: Array<[number, number, number]> = [];
-    const rings = [
-      { y: 0.22, r: 0.245, count: 5, phase: 0.2 },
-      { y: 0.49, r: 0.195, count: 5, phase: 0.85 },
-      { y: 0.75, r: 0.145, count: 4, phase: 0.4 }
-    ];
-    for (const rg of rings) {
-      for (let k = 0; k < rg.count; k++) {
-        const a = (k / rg.count) * Math.PI * 2 + rg.phase;
-        pts.push([Math.cos(a) * rg.r, rg.y, Math.sin(a) * rg.r]);
-      }
-    }
-    return pts;
-  }, []);
-
-  const treeX = 0.29;
-  const treeZ = 0.10;
-
   return (
     <>
-      {/* Honed Dark Slate Base Plinth sized cleanly for the sculpted Bronze Tree */}
-      <mesh position={[0.24, 0.035, 0]} material={baseMat} castShadow receiveShadow>
+      <mesh position={[0.24, 0.035, 0]} material={baseMat} castShadow={shadowsEnabled} receiveShadow={shadowsEnabled}>
         <boxGeometry args={[0.52, 0.07, 1.15]} />
       </mesh>
-
-      {/* Low-profile Vertical Bronze Book-Stop Spine Plate flush against the rightmost book */}
-      <mesh position={[0.015, 0.42, -0.05]} material={bronzeMats.antiqueBronze} castShadow receiveShadow>
-        <boxGeometry args={[0.038, 0.80, 0.86]} />
-      </mesh>
-
-      {/* Delicate dusting of snow on the stone plinth corner */}
       <mesh
         position={[0.31, 0.07, 0.36]}
         geometry={treeGeoms.plinthSnow}
         material={bronzeMats.snowFrost}
-        receiveShadow
+        receiveShadow={shadowsEnabled}
       />
-
-      {/* Foundry-Cast Sculpted Bronze Christmas Tree */}
-      <group position={[treeX, 0.07, treeZ]}>
-        {/* Turned Bronze Pedestal Collar & Tree Trunk */}
-        <mesh position={[0, 0.045, 0]} material={bronzeMats.antiqueBronze} castShadow>
-          <cylinderGeometry args={[0.085, 0.11, 0.09, 16]} />
-        </mesh>
-        <mesh position={[0, 0.13, 0]} material={bronzeMats.antiqueBronze} castShadow>
-          <cylinderGeometry args={[0.052, 0.064, 0.14, 14]} />
-        </mesh>
-
-        {/* 4 Layered Scalloped Evergreen Bronze Fir Tiers */}
-        <mesh
-          position={[0, 0.34, 0]}
-          geometry={treeGeoms.tier1}
-          material={bronzeMats.antiqueBronze}
-          castShadow
-          receiveShadow
-        />
-        <mesh
-          position={[0, 0.60, 0]}
-          rotation={[0, 0.35, 0]}
-          geometry={treeGeoms.tier2}
-          material={bronzeMats.antiqueBronze}
-          castShadow
-          receiveShadow
-        />
-        <mesh
-          position={[0, 0.84, 0]}
-          rotation={[0, 0.7, 0]}
-          geometry={treeGeoms.tier3}
-          material={bronzeMats.antiqueBronze}
-          castShadow
-          receiveShadow
-        />
-        <mesh
-          position={[0, 1.05, 0]}
-          rotation={[0, 1.05, 0]}
-          geometry={treeGeoms.tier4}
-          material={bronzeMats.antiqueBronze}
-          castShadow
-          receiveShadow
-        />
-
-        {/* Polished Champagne-Bronze Bauble Beads around the Fir Tiers */}
-        {ornamentOffsets.map(([ox, oy, oz], idx) => (
-          <mesh
-            key={idx}
-            position={[ox, oy, oz]}
-            material={bronzeMats.champagneBronze}
-            castShadow
-          >
-            <sphereGeometry args={[0.022, 10, 10]} />
-          </mesh>
-        ))}
-
-        {/* Faceted 5-Point Bronze Bethlehem Star Finial */}
-        <mesh
-          position={[0, 1.25, 0]}
-          geometry={treeGeoms.star}
-          material={bronzeMats.champagneBronze}
-          castShadow
-        />
-      </group>
+      <mesh
+        geometry={treeGeoms.mergedTreeBody}
+        material={bronzeMats.antiqueBronze}
+        castShadow={shadowsEnabled}
+        receiveShadow={shadowsEnabled}
+      />
+      <mesh
+        geometry={treeGeoms.mergedAccents}
+        material={bronzeMats.champagneBronze}
+      />
     </>
   );
 });
@@ -405,13 +412,22 @@ const BULB_OFF_COLOR = new THREE.Color('#bfb4a3');
  */
 export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
   totalShelves,
+  quality,
   themeProgressRef,
   isHidden = false
 }: {
   totalShelves: number;
+  quality?: QualityProfile;
   themeProgressRef: React.MutableRefObject<number>;
   isHidden?: boolean;
 }) {
+  const garlandSteps = quality?.garlandSteps ?? 112;
+  const sprigsPerStep = quality?.garlandSprigsPerStep ?? 4;
+  const scaleBoost = quality?.garlandScaleBoost ?? 1.09;
+  const boughFlutes = quality?.garlandBoughFlutes ?? 6;
+  const targetSnowCount = quality?.snowCount ?? 204;
+  const haloAnimateFps = quality?.haloAnimateFps ?? 45;
+  const shadowsEnabled = quality?.shadowsEnabled ?? true;
   const pineTex = useMemo(() => getSharedPineBoughTexture(), []);
   const paperBump = useMemo(() => getSharedPaperGrainBumpTexture(), []);
   const lightPoolTex = useMemo(() => getSharedLightPoolTexture(), []);
@@ -484,7 +500,10 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
       const cfg = swagsList[sIdx];
       const corePts: THREE.Vector3[] = [];
       const wirePts: THREE.Vector3[] = [];
-      const steps = 136;
+      const steps = garlandSteps;
+      const berryInterval = Math.max(4, Math.round(steps / 15));
+      const baubleInterval = Math.max(7, Math.round(steps / 9));
+      const bulbInterval = Math.max(3, Math.round(steps / 27));
 
       for (let i = 0; i <= steps; i++) {
         const u = i / steps;
@@ -492,15 +511,15 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
         evalSwagPoint(cfg, Math.min(1, u + 0.01), nextPt);
         tangent.subVectors(nextPt, pt).normalize();
 
-        if (i % 4 === 0 || i === steps) {
+        if (i % 3 === 0 || i === steps) {
           corePts.push(new THREE.Vector3(pt.x, pt.y, pt.z));
           const spiralY = Math.sin(i * 0.34) * 0.082 * cfg.boughScale;
           wirePts.push(new THREE.Vector3(pt.x, pt.y + spiralY, pt.z + 0.176 * cfg.boughScale));
         }
 
-        // 5 lush feathered spruce needle sprigs per step wrapped around the evergreen core
-        for (let t = 0; t < 5; t++) {
-          const angle = i * 1.65 + (t * Math.PI * 2) / 5 + rand() * 0.48;
+        // Adaptive lush feathered spruce needle sprigs wrapped around the evergreen core
+        for (let t = 0; t < sprigsPerStep; t++) {
+          const angle = i * 1.65 + (t * Math.PI * 2) / sprigsPerStep + rand() * 0.48;
           const radialR = (0.056 + rand() * 0.054) * cfg.boughScale;
           dummy.position.set(
             pt.x + (rand() - 0.5) * 0.075,
@@ -512,15 +531,16 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
             (rand() - 0.5) * 1.15,
             Math.atan2(tangent.y, tangent.x) + Math.PI / 2 + (rand() - 0.5) * 0.9
           );
-          const sc = (0.86 + rand() * 0.46) * cfg.boughScale;
+          const sc = (0.86 + rand() * 0.46) * cfg.boughScale * scaleBoost;
           dummy.scale.set(sc * 0.86, sc * 1.44, sc * 0.86);
           dummy.updateMatrix();
           pineMatrices.push(dummy.matrix.clone());
         }
 
         // Clusters of 3 plump glossy crimson holly berries nestled on the outer boughs
-        if (i > 2 && i < steps - 2 && i % 9 === 0) {
-          const clusterSide = (Math.floor(i / 9) % 2 === 0 ? 1 : -1) * 0.042 * cfg.boughScale;
+        if (i > 2 && i < steps - 2 && i % berryInterval === 0) {
+          const clusterSide =
+            (Math.floor(i / berryInterval) % 2 === 0 ? 1 : -1) * 0.042 * cfg.boughScale;
           for (let b = 0; b < 3; b++) {
             const ba = (b / 3) * Math.PI * 2 + i * 0.7;
             dummy.position.set(
@@ -537,13 +557,13 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
         }
 
         // Alternating metallic gold & ruby baubles perched along the lush garland
-        if (i % 15 === 6) {
-          const yOff = (i % 30 === 6 ? -0.084 : 0.054) * cfg.boughScale;
+        if (i > 2 && i < steps - 2 && i % baubleInterval === Math.floor(baubleInterval / 2)) {
+          const yOff = ((Math.floor(i / baubleInterval) % 2 === 0) ? -0.084 : 0.054) * cfg.boughScale;
           dummy.position.set(pt.x, pt.y + yOff, pt.z + 0.172 * cfg.boughScale);
           dummy.rotation.set(0, 0, 0);
           dummy.scale.setScalar((0.95 + rand() * 0.22) * cfg.boughScale);
           dummy.updateMatrix();
-          if ((i + sIdx) % 2 === 0) {
+          if ((Math.floor(i / baubleInterval) + sIdx) % 2 === 0) {
             goldBaubleMatrices.push(dummy.matrix.clone());
           } else {
             redBaubleMatrices.push(dummy.matrix.clone());
@@ -551,7 +571,7 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
         }
 
         // Warm twinkling fairy light bulbs woven across the outer evergreen surface
-        if (i % 5 === 2) {
+        if (i % bulbInterval === 1) {
           const bulbAngle = i * 0.85;
           bulbPositions.push(
             new THREE.Vector3(
@@ -566,11 +586,11 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
 
       const coreCurve = new THREE.CatmullRomCurve3(corePts);
       coreGeometries.push(
-        new THREE.TubeGeometry(coreCurve, 76, 0.076 * cfg.boughScale, 10, false)
+        new THREE.TubeGeometry(coreCurve, 56, 0.082 * cfg.boughScale, 8, false)
       );
 
       const curve = new THREE.CatmullRomCurve3(wirePts);
-      wireGeometries.push(new THREE.TubeGeometry(curve, 64, 0.009, 6, false));
+      wireGeometries.push(new THREE.TubeGeometry(curve, 48, 0.009, 5, false));
     }
 
     // Delicate copper fairy string light strand along the Middle Shelf under-lip (right below the books!)
@@ -601,7 +621,7 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
       coreGeometries,
       wireGeometries
     };
-  }, [featuredShelfY, midShelfY, topCrownY]);
+  }, [featuredShelfY, midShelfY, topCrownY, garlandSteps, sprigsPerStep, scaleBoost]);
 
   // Sculpted resting snowdrifts across Top Crown & Shelf front outer lips/corners (never clipping book footprints!)
   const shelfSnowPatches = useMemo(() => {
@@ -650,7 +670,8 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
 
   // 3D Falling Snowflakes Buffer spanning BOTH Bookcase and Reading Table Study Room (single GPU Points draw call!)
   const snowParticles = useMemo(() => {
-    const count = 240;
+    const count = targetSnowCount;
+    const shelfFlakeCutoff = Math.round(count * 0.77);
     const positions = new Float32Array(count * 3);
     const speeds = new Float32Array(count);
     const swaySeeds = new Float32Array(count);
@@ -669,9 +690,7 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
       const y = yMin + rand() * (yMax - yMin);
       let z = -0.35 + rand() * 2.15;
 
-      if (i >= 185) {
-        // Study room & reading-table background snow (z = 12.4..23.6), strictly behind main shelf camera (z ~ 9.94)
-        // so zero snowflakes ever float inches in front of the shelf/spotlight camera lens!
+      if (i >= shelfFlakeCutoff) {
         z = 12.4 + rand() * 11.2;
         if (z > 13.4 && z < 19.2 && Math.abs(x) < 2.3) {
           x = (x >= 0 ? 1 : -1) * (2.3 + rand() * 6.0);
@@ -688,14 +707,14 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     return { geom, positions, speeds, swaySeeds, count, yMin, yMax };
-  }, [topCrownY, totalShelves]);
+  }, [topCrownY, totalShelves, targetSnowCount]);
 
-  // Shared materials & base unit geometries for InstancedMeshes
+  // Shared materials & base unit geometries for InstancedMeshes (fast MeshStandardMaterial shaders!)
   const skinAssets = useMemo(() => {
-    const boughGeom = createScallopedFirTierGeometry(0.112, 0.016, 0.31, 6);
-    const berryGeom = new THREE.SphereGeometry(0.050, 12, 12);
-    const baubleGeom = new THREE.SphereGeometry(0.086, 14, 14);
-    const bulbGeom = new THREE.SphereGeometry(0.052, 12, 12);
+    const boughGeom = createScallopedFirTierGeometry(0.112, 0.016, 0.31, boughFlutes);
+    const berryGeom = new THREE.SphereGeometry(0.050, 8, 8);
+    const baubleGeom = new THREE.SphereGeometry(0.086, 10, 10);
+    const bulbGeom = new THREE.SphereGeometry(0.052, 8, 8);
     const haloGeom = new THREE.PlaneGeometry(0.68, 0.68);
 
     const pineMat = new THREE.MeshStandardMaterial({
@@ -707,25 +726,22 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
       metalness: 0.02
     });
 
-    const berryMat = new THREE.MeshPhysicalMaterial({
+    const berryMat = new THREE.MeshStandardMaterial({
       color: '#cc1f28',
       roughness: 0.16,
-      metalness: 0.06,
-      clearcoat: 0.90
+      metalness: 0.10
     });
 
-    const goldBaubleMat = new THREE.MeshPhysicalMaterial({
+    const goldBaubleMat = new THREE.MeshStandardMaterial({
       color: '#dfb46a',
       metalness: 0.88,
-      roughness: 0.20,
-      clearcoat: 0.35
+      roughness: 0.19
     });
 
-    const redBaubleMat = new THREE.MeshPhysicalMaterial({
+    const redBaubleMat = new THREE.MeshStandardMaterial({
       color: '#9e1c24',
       metalness: 0.72,
-      roughness: 0.22,
-      clearcoat: 0.55
+      roughness: 0.20
     });
 
     const wireMat = new THREE.MeshStandardMaterial({
@@ -802,7 +818,7 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
         fallingSnowMat.dispose();
       }
     };
-  }, [pineTex, paperBump, lightPoolTex, snowflakeTex]);
+  }, [pineTex, paperBump, lightPoolTex, snowflakeTex, boughFlutes]);
 
   useEffect(() => {
     return () => {
@@ -859,6 +875,7 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
 
   const haloDummy = useMemo(() => new THREE.Object3D(), []);
   const elapsedRef = useRef(0);
+  const haloAccumSecRef = useRef(0);
 
   useFrame((_, delta) => {
     if (isHidden) return;
@@ -883,18 +900,22 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
       fairyFillLightRef.current.intensity = 0.85 * darkOnFactor * globalTwinkle;
     }
 
-    // Gentle per-bulb twinkle scale breathing on halos (only while lit in dark theme)
-    if (haloMeshRef.current && darkOnFactor > 0.02) {
-      const count = festiveLayout.bulbPositions.length;
-      for (let i = 0; i < count; i++) {
-        const bp = festiveLayout.bulbPositions[i];
-        const pulse = 0.78 + 0.30 * Math.sin(t * 2.1 + festiveLayout.bulbPhases[i]);
-        haloDummy.position.set(bp.x, bp.y, bp.z + 0.025);
-        haloDummy.scale.setScalar(pulse);
-        haloDummy.updateMatrix();
-        haloMeshRef.current.setMatrixAt(i, haloDummy.matrix);
+    // Gentle per-bulb twinkle scale breathing on halos (throttled by quality tier; skipped on 'low' tier!)
+    if (haloAnimateFps > 0 && haloMeshRef.current && darkOnFactor > 0.02) {
+      haloAccumSecRef.current += dt;
+      if (haloAccumSecRef.current >= 1 / haloAnimateFps) {
+        haloAccumSecRef.current = 0;
+        const count = festiveLayout.bulbPositions.length;
+        for (let i = 0; i < count; i++) {
+          const bp = festiveLayout.bulbPositions[i];
+          const pulse = 0.78 + 0.30 * Math.sin(t * 2.1 + festiveLayout.bulbPhases[i]);
+          haloDummy.position.set(bp.x, bp.y, bp.z + 0.025);
+          haloDummy.scale.setScalar(pulse);
+          haloDummy.updateMatrix();
+          haloMeshRef.current.setMatrixAt(i, haloDummy.matrix);
+        }
+        haloMeshRef.current.instanceMatrix.needsUpdate = true;
       }
-      haloMeshRef.current.instanceMatrix.needsUpdate = true;
     }
 
     // 2. Gentle drifting 3D snowflakes
@@ -936,8 +957,6 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
           key={`garland-core-${idx}`}
           geometry={cg}
           material={skinAssets.pineMat}
-          castShadow
-          receiveShadow
         />
       ))}
 
@@ -946,17 +965,17 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
         <mesh key={`wire-${idx}`} geometry={wg} material={skinAssets.wireMat} />
       ))}
 
-      {/* Instanced Evergreen Pine Garland Boughs — frustumCulled={false} prevents vanishing when close-up book scrolling shifts origin off-screen! */}
+      {/* Instanced Evergreen Pine Garland Boughs — zero shadow-map vertex bloat! */}
       <instancedMesh
+        key={`pine-${festiveLayout.pineMatrices.length}`}
         ref={pineMeshRef}
         args={[skinAssets.boughGeom, skinAssets.pineMat, festiveLayout.pineMatrices.length]}
         frustumCulled={false}
-        castShadow
-        receiveShadow
       />
 
       {/* Instanced Crimson Holly Berries */}
       <instancedMesh
+        key={`berry-${festiveLayout.berryMatrices.length}`}
         ref={berryMeshRef}
         args={[skinAssets.berryGeom, skinAssets.berryMat, festiveLayout.berryMatrices.length]}
         frustumCulled={false}
@@ -964,6 +983,7 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
 
       {/* Instanced Champagne-Gold & Ruby Ornaments */}
       <instancedMesh
+        key={`gold-${festiveLayout.goldBaubleMatrices.length}`}
         ref={goldBaubleRef}
         args={[
           skinAssets.baubleGeom,
@@ -971,9 +991,9 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
           festiveLayout.goldBaubleMatrices.length
         ]}
         frustumCulled={false}
-        castShadow
       />
       <instancedMesh
+        key={`red-${festiveLayout.redBaubleMatrices.length}`}
         ref={redBaubleRef}
         args={[
           skinAssets.baubleGeom,
@@ -981,16 +1001,17 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
           festiveLayout.redBaubleMatrices.length
         ]}
         frustumCulled={false}
-        castShadow
       />
 
       {/* Instanced Fairy Light Micro-Bulbs & Soft Golden Glow Halos */}
       <instancedMesh
+        key={`bulb-${festiveLayout.bulbPositions.length}`}
         ref={bulbMeshRef}
         args={[skinAssets.bulbGeom, skinAssets.bulbMat, festiveLayout.bulbPositions.length]}
         frustumCulled={false}
       />
       <instancedMesh
+        key={`halo-${festiveLayout.bulbPositions.length}`}
         ref={haloMeshRef}
         args={[skinAssets.haloGeom, skinAssets.haloMat, festiveLayout.bulbPositions.length]}
         frustumCulled={false}
@@ -1003,7 +1024,7 @@ export const FestiveHolidaySkin = React.memo(function FestiveHolidaySkin({
           position={patch.pos}
           geometry={patch.geom}
           material={skinAssets.restingSnowMat}
-          receiveShadow
+          receiveShadow={shadowsEnabled}
         />
       ))}
 

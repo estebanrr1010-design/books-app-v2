@@ -20,6 +20,7 @@ import {
 } from './pbrAssets';
 import { audioManager } from '../audio/SoundSystem';
 import { BronzeChristmasTreeBookend } from './FestiveHolidaySkin';
+import type { QualityProfile } from './devicePerformance';
 
 export type LampMood = 'warm' | 'bright' | 'candle';
 
@@ -71,30 +72,40 @@ const SCRATCH_VEC_D = new THREE.Vector3();
 export function SceneThemeController({
   theme,
   themeProgressRef,
-  shadowActivityKey
+  shadowActivityKey,
+  shadowsEnabled = true
 }: {
   theme: 'dark' | 'light';
   themeProgressRef: React.MutableRefObject<number>;
   shadowActivityKey?: string;
+  shadowsEnabled?: boolean;
 }) {
   const { gl } = useThree();
   const envTex = useMemo(() => getLibraryPMREMEnvironment(gl), [gl]);
-  const shadowWarmFramesRef = useRef(75);
+  const shadowWarmFramesRef = useRef(8);
   const prevActivityKeyRef = useRef<string | undefined>(undefined);
+  const prevShadowsEnabledRef = useRef<boolean | undefined>(undefined);
 
   useFrame((state, delta) => {
     if (state.scene.environment !== envTex) {
       state.scene.environment = envTex;
     }
+    if (prevShadowsEnabledRef.current !== shadowsEnabled) {
+      prevShadowsEnabledRef.current = shadowsEnabled;
+      state.gl.shadowMap.enabled = shadowsEnabled;
+      if (shadowsEnabled) {
+        shadowWarmFramesRef.current = Math.max(shadowWarmFramesRef.current, 3);
+      }
+    }
     if (state.gl.shadowMap.autoUpdate) {
       state.gl.shadowMap.autoUpdate = false;
       state.gl.shadowMap.type = THREE.PCFSoftShadowMap;
-      state.gl.shadowMap.needsUpdate = true;
+      if (shadowsEnabled) state.gl.shadowMap.needsUpdate = true;
     }
     if (prevActivityKeyRef.current !== shadowActivityKey) {
       prevActivityKeyRef.current = shadowActivityKey;
-      // Avoid 65 consecutive shadow-map renders during fast trashcan delete runs!
-      shadowWarmFramesRef.current = shadowActivityKey?.includes(':DEL1:') ? 2 : 24;
+      // 2-frame static shadow refresh on real shelf layout edits (zero 24-frame stalls on hover/scroll!)
+      shadowWarmFramesRef.current = shadowsEnabled ? 2 : 0;
     }
 
     const target = theme === 'light' ? 1.0 : 0.0;
@@ -102,11 +113,11 @@ export function SceneThemeController({
     const prevThemeP = themeProgressRef.current;
     themeProgressRef.current = THREE.MathUtils.damp(themeProgressRef.current, target, 4.5, dt);
 
-    if (Math.abs(themeProgressRef.current - prevThemeP) > 0.001) {
-      shadowWarmFramesRef.current = Math.max(shadowWarmFramesRef.current, 12);
+    if (shadowsEnabled && Math.abs(themeProgressRef.current - prevThemeP) > 0.004) {
+      shadowWarmFramesRef.current = Math.max(shadowWarmFramesRef.current, 2);
     }
 
-    if (shadowWarmFramesRef.current > 0) {
+    if (shadowsEnabled && shadowWarmFramesRef.current > 0) {
       shadowWarmFramesRef.current -= 1;
       state.gl.shadowMap.needsUpdate = true;
     }
@@ -469,6 +480,7 @@ const GAUSS_PASS_VERTEX_SHADER = /* glsl */ `
 const GAUSS_HORIZ_FRAGMENT_SHADER = /* glsl */ `
   uniform sampler2D uInputTex;
   uniform float uStepX;
+  uniform int uTapCount;
   varying vec2 vUv;
 
   vec3 softCompressHDR(vec3 c) {
@@ -479,11 +491,15 @@ const GAUSS_HORIZ_FRAGMENT_SHADER = /* glsl */ `
   void main() {
     vec3 acc = softCompressHDR(texture2D(uInputTex, vUv).rgb) * 1.0;
     float wSum = 1.0;
+    float tf = float(max(uTapCount, 2));
+    float sigma2 = max(3.2, tf * tf * 0.25);
 
+    // Adjacent taps stay <= 1.48 texels apart so GPU bilinear filtering blends 100% gap-free with zero grid ringing!
     for (int i = 1; i <= 8; i++) {
+      if (i > uTapCount) break;
       float fi = float(i);
-      float off = (fi * 1.9 - 0.45) * uStepX;
-      float w = exp(-(fi * fi) / 14.5) * 2.0;
+      float off = (fi * 1.48 - 0.34) * uStepX;
+      float w = exp(-(fi * fi) / sigma2) * 2.0;
       acc += softCompressHDR(texture2D(uInputTex, vec2(clamp(vUv.x + off, 0.002, 0.998), vUv.y)).rgb) * w;
       acc += softCompressHDR(texture2D(uInputTex, vec2(clamp(vUv.x - off, 0.002, 0.998), vUv.y)).rgb) * w;
       wSum += w * 2.0;
@@ -503,6 +519,7 @@ const BOKEH_BLUR_FRAGMENT_SHADER = /* glsl */ `
   uniform sampler2D uSceneTex;
   uniform vec2 uDrawingSize;
   uniform float uStepY;
+  uniform int uTapCount;
   uniform vec3 uTintColor;
   uniform float uDimStrength;
   uniform float uOpacity;
@@ -510,14 +527,16 @@ const BOKEH_BLUR_FRAGMENT_SHADER = /* glsl */ `
   void main() {
     vec2 uv = gl_FragCoord.xy / max(uDrawingSize, vec2(1.0));
 
-    // Smooth 17-tap vertical bilinear Gaussian pass (31x31 effective 2D Gaussian at LOD 0.0 — zero mipmap blockiness!)
     vec3 acc = texture2D(uSceneTex, uv).rgb * 1.0;
     float wSum = 1.0;
+    float tf = float(max(uTapCount, 2));
+    float sigma2 = max(3.2, tf * tf * 0.25);
 
     for (int i = 1; i <= 8; i++) {
+      if (i > uTapCount) break;
       float fi = float(i);
-      float off = (fi * 1.9 - 0.45) * uStepY;
-      float w = exp(-(fi * fi) / 14.5) * 2.0;
+      float off = (fi * 1.48 - 0.34) * uStepY;
+      float w = exp(-(fi * fi) / sigma2) * 2.0;
       acc += texture2D(uSceneTex, vec2(uv.x, clamp(uv.y + off, 0.002, 0.998))).rgb * w;
       acc += texture2D(uSceneTex, vec2(uv.x, clamp(uv.y - off, 0.002, 0.998))).rgb * w;
       wSum += w * 2.0;
@@ -538,11 +557,13 @@ export const DarkFocusCurtain = React.memo(function DarkFocusCurtain({
   active,
   fastDismiss = false,
   softDim = false,
+  quality,
   themeProgressRef
 }: {
   active: boolean;
   fastDismiss?: boolean;
   softDim?: boolean;
+  quality?: QualityProfile;
   themeProgressRef: React.MutableRefObject<number>;
 }) {
   const meshRef = useRef<THREE.Mesh>(null!);
@@ -568,7 +589,8 @@ export const DarkFocusCurtain = React.memo(function DarkFocusCurtain({
       fragmentShader: GAUSS_HORIZ_FRAGMENT_SHADER,
       uniforms: {
         uInputTex: { value: sceneRT.texture },
-        uStepX: { value: 1 / 360 }
+        uStepX: { value: 1 / 360 },
+        uTapCount: { value: 8 }
       },
       depthTest: false,
       depthWrite: false,
@@ -607,6 +629,7 @@ export const DarkFocusCurtain = React.memo(function DarkFocusCurtain({
           uSceneTex: { value: horizPipeline.blurHorizRT.texture },
           uDrawingSize: { value: new THREE.Vector2(1024, 768) },
           uStepY: { value: 1 / 640 },
+          uTapCount: { value: 8 },
           uTintColor: { value: DARK_CURTAIN.clone() },
           uDimStrength: { value: 0.28 },
           uOpacity: { value: 0.0 }
@@ -642,11 +665,27 @@ export const DarkFocusCurtain = React.memo(function DarkFocusCurtain({
   const opacityRef = useRef(0);
   const lastCapturedCamPos = useRef(new THREE.Vector3(999, 999, 999));
   const lastCapturedTheme = useRef(-1);
+  const cachedBlurHiddenTargetsRef = useRef<THREE.Object3D[]>([]);
+  const wasActiveRef = useRef(false);
 
   useFrame((state, delta) => {
     if (!meshRef.current) return;
     const dt = Math.min(delta, 0.05);
     const tp = themeProgressRef.current;
+
+    if (!active) {
+      wasActiveRef.current = false;
+    } else if (!wasActiveRef.current) {
+      wasActiveRef.current = true;
+      // Collect exclusion targets ONCE when Spotlight opens instead of traversing 200+ scene nodes at 60fps!
+      const targets: THREE.Object3D[] = [];
+      state.scene.traverse((obj) => {
+        if (obj.userData?.isSelectedBook || obj.userData?.isFallingSnow) {
+          targets.push(obj);
+        }
+      });
+      cachedBlurHiddenTargetsRef.current = targets;
+    }
 
     if (!softDim) {
       const mat = meshRef.current.material as THREE.MeshBasicMaterial;
@@ -681,10 +720,23 @@ export const DarkFocusCurtain = React.memo(function DarkFocusCurtain({
       const themeMoved = Math.abs(tp - lastCapturedTheme.current) > 0.004;
 
       if (camMoved || themeMoved || lastCapturedTheme.current < 0) {
+        const taps = quality?.dofTapsPerSide ?? 8;
+        const maxDim = quality?.spotlightMaxDim ?? 760;
         const minEdge = Math.max(1, Math.min(CURTAIN_DRAW_SIZE.x, CURTAIN_DRAW_SIZE.y));
-        const rtScale = THREE.MathUtils.clamp(350 / minEdge, 0.25, 0.55);
-        const targetW = THREE.MathUtils.clamp(Math.round(CURTAIN_DRAW_SIZE.x * rtScale), 260, 680);
-        const targetH = THREE.MathUtils.clamp(Math.round(CURTAIN_DRAW_SIZE.y * rtScale), 260, 760);
+        const isHighTier = !quality || quality.tier === 'high';
+        const rtScale = isHighTier
+          ? THREE.MathUtils.clamp(350 / minEdge, 0.25, 0.55)
+          : THREE.MathUtils.clamp((28 * taps + 36) / minEdge, 0.16, 0.48);
+        const targetW = THREE.MathUtils.clamp(
+          Math.round(CURTAIN_DRAW_SIZE.x * rtScale),
+          isHighTier ? 260 : 140,
+          isHighTier ? 680 : maxDim
+        );
+        const targetH = THREE.MathUtils.clamp(
+          Math.round(CURTAIN_DRAW_SIZE.y * rtScale),
+          isHighTier ? 260 : 140,
+          maxDim
+        );
         if (
           Math.abs(pipe.blurSceneRT.width - targetW) > 8 ||
           Math.abs(pipe.blurSceneRT.height - targetH) > 8
@@ -693,17 +745,16 @@ export const DarkFocusCurtain = React.memo(function DarkFocusCurtain({
           pipe.blurHorizRT.setSize(targetW, targetH);
         }
 
-        // Hide curtain, selected foreground book, and falling snowflakes so snowflakes NEVER bloat in the blur!
+        // Hide curtain, selected foreground book, and falling snowflakes in O(1) using cached target refs!
+        const candidates = cachedBlurHiddenTargetsRef.current;
         const hiddenForBlur: THREE.Object3D[] = [];
-        state.scene.traverse((obj) => {
-          if (
-            (obj.userData?.isSelectedBook || obj.userData?.isFallingSnow) &&
-            obj.visible
-          ) {
+        for (let i = 0; i < candidates.length; i++) {
+          const obj = candidates[i];
+          if (obj.visible) {
             obj.visible = false;
             hiddenForBlur.push(obj);
           }
-        });
+        }
         meshRef.current.visible = false;
 
         const prevRT = state.gl.getRenderTarget();
@@ -715,8 +766,10 @@ export const DarkFocusCurtain = React.memo(function DarkFocusCurtain({
         state.gl.clear();
         state.gl.render(state.scene, state.camera);
 
-        // Pass 2: Smooth 17-tap Horizontal Gaussian blur into blurHorizRT
+        // Pass 2: Adaptive Horizontal Gaussian blur into blurHorizRT
         pipe.horizBlurMat.uniforms.uStepX.value = 1 / pipe.blurSceneRT.width;
+        pipe.horizBlurMat.uniforms.uTapCount.value = taps;
+        shaderMat.uniforms.uTapCount.value = taps;
         state.gl.setRenderTarget(pipe.blurHorizRT);
         state.gl.clear();
         state.gl.render(pipe.horizPassScene, pipe.horizPassCam);
@@ -864,6 +917,7 @@ export const ShelfBookend = React.memo(function ShelfBookend({
   isRelaxedLean,
   isFestive = false,
   interactive = true,
+  quality,
   onToggleLean
 }: {
   x: number;
@@ -872,20 +926,29 @@ export const ShelfBookend = React.memo(function ShelfBookend({
   isRelaxedLean: boolean;
   isFestive?: boolean;
   interactive?: boolean;
+  quality?: QualityProfile;
   onToggleLean: (row: number) => void;
 }) {
   const groupRef = useRef<THREE.Group>(null!);
   const nudgeRef = useRef(0);
+  const useClearcoat = quality?.usePhysicalClearcoat ?? false;
+  const shadowsEnabled = quality?.shadowsEnabled ?? true;
 
   const brassMat = useMemo(
     () =>
-      new THREE.MeshPhysicalMaterial({
-        color: '#b4946c',
-        metalness: 0.86,
-        roughness: 0.26,
-        clearcoat: 0.22
-      }),
-    []
+      useClearcoat
+        ? new THREE.MeshPhysicalMaterial({
+            color: '#b4946c',
+            metalness: 0.86,
+            roughness: 0.26,
+            clearcoat: 0.22
+          })
+        : new THREE.MeshStandardMaterial({
+            color: '#b4946c',
+            metalness: 0.86,
+            roughness: 0.24
+          }),
+    [useClearcoat]
   );
 
   const baseMat = useMemo(
@@ -938,20 +1001,24 @@ export const ShelfBookend = React.memo(function ShelfBookend({
       }}
     >
       {isFestive ? (
-        <BronzeChristmasTreeBookend baseMat={baseMat} />
+        <BronzeChristmasTreeBookend
+          baseMat={baseMat}
+          useClearcoat={useClearcoat}
+          shadowsEnabled={shadowsEnabled}
+        />
       ) : (
         <>
           {/* Stone Base Plinth */}
-          <mesh position={[0.14, 0.035, 0]} material={baseMat} castShadow receiveShadow>
+          <mesh position={[0.14, 0.035, 0]} material={baseMat} castShadow={shadowsEnabled} receiveShadow={shadowsEnabled}>
             <boxGeometry args={[0.32, 0.07, 1.15]} />
           </mesh>
           {/* Vertical Brass Fin */}
-          <mesh position={[0.015, 0.48, 0]} material={brassMat} castShadow receiveShadow>
+          <mesh position={[0.015, 0.48, 0]} material={brassMat} castShadow={shadowsEnabled} receiveShadow={shadowsEnabled}>
             <boxGeometry args={[0.042, 0.92, 0.95]} />
           </mesh>
           {/* Decorative Brass Arch Sphere */}
-          <mesh position={[0.17, 0.23, 0]} material={brassMat} castShadow>
-            <sphereGeometry args={[0.16, 20, 20]} />
+          <mesh position={[0.17, 0.23, 0]} material={brassMat} castShadow={shadowsEnabled}>
+            <sphereGeometry args={[0.16, 16, 16]} />
           </mesh>
         </>
       )}
@@ -964,6 +1031,7 @@ export const NeutralLibraryLightingRig = React.memo(function NeutralLibraryLight
   isSelected,
   isMobile,
   lampMood,
+  quality,
   onToggleLampMood,
   themeProgressRef
 }: {
@@ -971,9 +1039,12 @@ export const NeutralLibraryLightingRig = React.memo(function NeutralLibraryLight
   isSelected: boolean;
   isMobile: boolean;
   lampMood: LampMood;
+  quality?: QualityProfile;
   onToggleLampMood: () => void;
   themeProgressRef: React.MutableRefObject<number>;
 }) {
+  const shadowsEnabled = quality?.shadowsEnabled ?? true;
+  const shadowMapSize = quality?.shadowMapSize ?? (isMobile ? 1024 : 1536);
   const topCrownY = ((totalShelves - 1) / 2) * SHELF_HEIGHT_GAP + 1.65;
   const inspectionSpotRef = useRef<THREE.SpotLight>(null!);
   const ambientRef = useRef<THREE.AmbientLight>(null!);
@@ -1173,9 +1244,9 @@ export const NeutralLibraryLightingRig = React.memo(function NeutralLibraryLight
         position={[3.4, 6.8, 8.2]}
         intensity={2.25}
         color="#fff8ed"
-        castShadow
-        shadow-mapSize-width={isMobile ? 1024 : 2048}
-        shadow-mapSize-height={isMobile ? 1024 : 2048}
+        castShadow={shadowsEnabled}
+        shadow-mapSize-width={shadowMapSize}
+        shadow-mapSize-height={shadowMapSize}
         shadow-camera-near={1.0}
         shadow-camera-far={44}
         shadow-camera-left={-11.5}
@@ -1231,39 +1302,63 @@ export const NeutralLibraryLightingRig = React.memo(function NeutralLibraryLight
 
 export const ArchitecturalBookcase = React.memo(function ArchitecturalBookcase({
   shelfCount,
+  quality,
   themeProgressRef
 }: {
   shelfCount: number;
+  quality?: QualityProfile;
   themeProgressRef: React.MutableRefObject<number>;
 }) {
   const assets = useMemo(() => getSharedWoodAssets(), []);
   const floorAssets = useMemo(() => getSharedFloorAssets(), []);
+  const useClearcoat = quality?.usePhysicalClearcoat ?? false;
+  const shadowsEnabled = quality?.shadowsEnabled ?? true;
 
   const woodMaterial = useMemo(() => {
-    return new THREE.MeshPhysicalMaterial({
+    if (useClearcoat) {
+      return new THREE.MeshPhysicalMaterial({
+        map: assets.woodMap,
+        bumpMap: assets.woodBump,
+        bumpScale: 0.028,
+        roughnessMap: assets.woodRoughness,
+        roughness: 0.42,
+        metalness: 0.02,
+        clearcoat: 0.16,
+        clearcoatRoughness: 0.44
+      });
+    }
+    return new THREE.MeshStandardMaterial({
       map: assets.woodMap,
       bumpMap: assets.woodBump,
-      bumpScale: 0.028,
+      bumpScale: 0.026,
       roughnessMap: assets.woodRoughness,
-      roughness: 0.42,
-      metalness: 0.02,
-      clearcoat: 0.16,
-      clearcoatRoughness: 0.44
+      roughness: 0.39,
+      metalness: 0.03
     });
-  }, [assets]);
+  }, [assets, useClearcoat]);
 
   const sideWoodMaterial = useMemo(() => {
-    return new THREE.MeshPhysicalMaterial({
+    if (useClearcoat) {
+      return new THREE.MeshPhysicalMaterial({
+        map: assets.sideWoodMap,
+        bumpMap: assets.sideWoodBump,
+        bumpScale: 0.028,
+        roughnessMap: assets.sideWoodRoughness,
+        roughness: 0.44,
+        metalness: 0.02,
+        clearcoat: 0.15,
+        clearcoatRoughness: 0.45
+      });
+    }
+    return new THREE.MeshStandardMaterial({
       map: assets.sideWoodMap,
       bumpMap: assets.sideWoodBump,
-      bumpScale: 0.028,
+      bumpScale: 0.026,
       roughnessMap: assets.sideWoodRoughness,
-      roughness: 0.44,
-      metalness: 0.02,
-      clearcoat: 0.15,
-      clearcoatRoughness: 0.45
+      roughness: 0.41,
+      metalness: 0.03
     });
-  }, [assets]);
+  }, [assets, useClearcoat]);
 
   const backMaterial = useMemo(() => {
     return new THREE.MeshStandardMaterial({
@@ -1276,16 +1371,25 @@ export const ArchitecturalBookcase = React.memo(function ArchitecturalBookcase({
   }, [assets]);
 
   const trimMaterial = useMemo(() => {
-    return new THREE.MeshPhysicalMaterial({
+    if (useClearcoat) {
+      return new THREE.MeshPhysicalMaterial({
+        map: assets.woodMap,
+        bumpMap: assets.woodBump,
+        bumpScale: 0.018,
+        roughness: 0.32,
+        metalness: 0.08,
+        clearcoat: 0.22,
+        clearcoatRoughness: 0.36
+      });
+    }
+    return new THREE.MeshStandardMaterial({
       map: assets.woodMap,
       bumpMap: assets.woodBump,
       bumpScale: 0.018,
-      roughness: 0.32,
-      metalness: 0.08,
-      clearcoat: 0.22,
-      clearcoatRoughness: 0.36
+      roughness: 0.30,
+      metalness: 0.08
     });
-  }, [assets]);
+  }, [assets, useClearcoat]);
 
   const bayAoMaterial = useMemo(() => {
     return new THREE.MeshBasicMaterial({
@@ -1384,7 +1488,7 @@ export const ArchitecturalBookcase = React.memo(function ArchitecturalBookcase({
         position={[0, floorY, 11.4]}
         rotation={[-Math.PI / 2, 0, 0]}
         material={floorMaterial}
-        receiveShadow
+        receiveShadow={shadowsEnabled}
       >
         <planeGeometry args={[64, 58]} />
       </mesh>
