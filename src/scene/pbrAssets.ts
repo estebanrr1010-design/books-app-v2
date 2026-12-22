@@ -21,6 +21,7 @@ export function getSharedNeutralCoverPlaceholder(): THREE.CanvasTexture {
 // Persistent GPU texture caches so StrictMode remounts, shelf switches, or trashcan throws NEVER blank out or re-upload covers/spines!
 export const persistentCoverTexCache = new Map<string, THREE.Texture>();
 export const persistentSpineTexCache = new Map<string, THREE.Texture>();
+export const persistentBackCoverTexCache = new Map<string, THREE.CanvasTexture>();
 
 export function getCachedBookGpuTextures(book: SavedBook): {
   coverTex: THREE.Texture | null;
@@ -1405,6 +1406,30 @@ export function createPublisherBackCoverTexture(
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = aniso;
   return texture;
+}
+
+export function getOrCreateCachedBackCoverTexture(
+  title: string,
+  author: string,
+  blurb: string,
+  isbn: string,
+  baseColor: string,
+  foilStyle: FoilStyle = 'auto'
+): THREE.CanvasTexture {
+  const tier = getGlobalActiveQualityTier();
+  const key = `${tier}::${title}::${author}::${isbn}::${baseColor}::${foilStyle}::${blurb}`;
+  const existing = persistentBackCoverTexCache.get(key);
+  if (existing) return existing;
+  const created = createPublisherBackCoverTexture(title, author, blurb, isbn, baseColor, foilStyle);
+  if (persistentBackCoverTexCache.size > 160) {
+    const oldestKey = persistentBackCoverTexCache.keys().next().value;
+    if (oldestKey) {
+      persistentBackCoverTexCache.get(oldestKey)?.dispose();
+      persistentBackCoverTexCache.delete(oldestKey);
+    }
+  }
+  persistentBackCoverTexCache.set(key, created);
+  return created;
 }
 
 // High-resolution (1200x1680) crisp ink open-book page texture with 16x anisotropy for sharp 3D legibility!

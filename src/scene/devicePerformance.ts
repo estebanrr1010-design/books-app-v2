@@ -266,6 +266,8 @@ export const AdaptivePerformanceGovernor = React.memo(function AdaptivePerforman
   const prevTierRef = useRef<QualityTier>(profile.tier);
   const warmupSecRef = useRef<number>(0);
   const emaDeltaRef = useRef<number>(1 / 60);
+  const prevSampleRef = useRef<number>(1 / 60);
+  const emaJitterRef = useRef<number>(0);
   const slowWindowSecRef = useRef<number>(0);
   const fastWindowSecRef = useRef<number>(0);
   const downgradeBudgetSecRef = useRef<number>(0);
@@ -314,16 +316,26 @@ export const AdaptivePerformanceGovernor = React.memo(function AdaptivePerforman
     }
 
     // Clamp isolated 1-frame GC spikes so smooth 60fps devices stay 100% untouched at full High quality!
-    const clampedSample = Math.min(rawDelta, 0.085);
+    const clampedSample = Math.min(rawDelta, 0.095);
+    const frameDiff = Math.abs(clampedSample - prevSampleRef.current);
+    prevSampleRef.current = clampedSample;
+    emaJitterRef.current = emaJitterRef.current * 0.88 + frameDiff * 0.12;
     emaDeltaRef.current = emaDeltaRef.current * 0.90 + clampedSample * 0.10;
     const avgFps = 1 / Math.max(0.001, emaDeltaRef.current);
 
-    // 1. Only adapt if sustained FPS genuinely drops below 44fps (never touches smooth 50-60fps phones!)
-    if (avgFps < 44) {
+    // iOS Low Power Mode caps requestAnimationFrame to a steady 30.0 Hz (~33.3ms with low jitter).
+    // Recognize steady 30Hz OS VSync lock as smooth so iPhones at <=20% battery NEVER get unnecessarily downgraded!
+    const isSteady30HzLowPowerLock =
+      avgFps >= 27.5 && avgFps <= 33.2 && emaJitterRef.current < 0.0085;
+
+    // 1. Only adapt if sustained genuine GPU lag occurs (<26.5fps OR choppy >8.5ms jitter below 40fps)
+    const isGenuinelyLagging = !isSteady30HzLowPowerLock && avgFps < 38 && (avgFps < 26.5 || emaJitterRef.current >= 0.0085);
+
+    if (isGenuinelyLagging) {
       slowWindowSecRef.current += rawDelta;
       fastWindowSecRef.current = 0;
 
-      if (slowWindowSecRef.current >= 0.85) {
+      if (slowWindowSecRef.current >= 1.1) {
         slowWindowSecRef.current = 0;
         if (currentDprRef.current > profile.minDpr + 0.04) {
           const nextDpr = Math.max(
@@ -332,15 +344,15 @@ export const AdaptivePerformanceGovernor = React.memo(function AdaptivePerforman
           );
           currentDprRef.current = nextDpr;
           setDpr(nextDpr);
-        } else if (preference === 'auto' && avgFps < 39 && profile.tier !== 'low') {
-          downgradeBudgetSecRef.current += 0.85;
-          if (downgradeBudgetSecRef.current >= 1.5) {
+        } else if (preference === 'auto' && avgFps < 26 && profile.tier !== 'low') {
+          downgradeBudgetSecRef.current += 1.1;
+          if (downgradeBudgetSecRef.current >= 2.0) {
             downgradeBudgetSecRef.current = 0;
             onAutoDowngradeTier(profile.tier === 'high' ? 'balanced' : 'low');
           }
         }
       }
-    } else if (avgFps >= 56.5 && !isHeavyTransition) {
+    } else if ((avgFps >= 56.5 || isSteady30HzLowPowerLock) && !isHeavyTransition) {
       // 2. Restore full maxDpr smoothly once sustained >=56.5fps headroom is present
       slowWindowSecRef.current = Math.max(0, slowWindowSecRef.current - rawDelta * 0.6);
       downgradeBudgetSecRef.current = Math.max(0, downgradeBudgetSecRef.current - rawDelta * 0.5);

@@ -20,7 +20,7 @@ import {
   getSharedNeutralCoverPlaceholder,
   createPublisherSpinePBR,
   createPublisherFrontCoverTexture,
-  createPublisherBackCoverTexture,
+  getOrCreateCachedBackCoverTexture,
   createOpenPageTexture,
   persistentCoverTexCache,
   persistentSpineTexCache
@@ -403,9 +403,19 @@ export const BookMesh = React.memo(function BookMesh({
       });
     }
 
-    // Back cover sits hidden against neighboring books on the shelf — defer 640x896 synopsis/barcode canvas until selected!
+    // Always render full publisher back cover (cached per book so orbiting the shelf or viewing taller books NEVER shows a blank brown side!)
+    const backTex = getOrCreateCachedBackCoverTexture(
+      book.title,
+      book.author,
+      book.review || 'No synopsis provided.',
+      book.isbn,
+      activeBaseColor,
+      foilStyle
+    );
+
     const backCoverMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(activeBaseColor).multiplyScalar(0.84),
+      map: backTex,
+      color: '#ffffff',
       bumpMap: surfaceBump,
       bumpScale: surfaceBumpScale,
       roughness: bindingRoughness,
@@ -529,46 +539,14 @@ export const BookMesh = React.memo(function BookMesh({
     book.spineUrl,
     book.title,
     book.author,
+    book.review,
+    book.isbn,
     book.readingStatus,
     activeBaseColor,
     thickness,
     isHardcover,
     effectiveFinish,
     foilStyle
-  ]);
-
-  // Lazily build the detailed publisher back-cover texture (synopsis + ISBN barcode) ONLY when selected!
-  useEffect(() => {
-    if (!isSelected) return;
-    const backTex = createPublisherBackCoverTexture(
-      book.title,
-      book.author,
-      book.review || 'No synopsis provided.',
-      book.isbn,
-      activeBaseColor,
-      foilStyle
-    );
-    materialBundle.backCoverMat.color.set('#ffffff');
-    materialBundle.backCoverMat.map = backTex;
-    materialBundle.backCoverMat.needsUpdate = true;
-
-    return () => {
-      if (materialBundle.backCoverMat.map === backTex) {
-        materialBundle.backCoverMat.map = null;
-        materialBundle.backCoverMat.color.set(activeBaseColor).multiplyScalar(0.84);
-        materialBundle.backCoverMat.needsUpdate = true;
-      }
-      backTex.dispose();
-    };
-  }, [
-    isSelected,
-    book.title,
-    book.author,
-    book.review,
-    book.isbn,
-    activeBaseColor,
-    foilStyle,
-    materialBundle
   ]);
 
   // StrictMode-safe async texture loader for photographed spineUrl (re-runs cleanly on StrictMode remount & shelf switch!)

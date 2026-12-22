@@ -604,32 +604,49 @@ function AddBookModalInner({
   return (
     <div
       style={{
-        position: 'absolute',
-        top: 0,
+        position: 'fixed',
+        top: 'var(--vv-top, 0px)',
         left: 0,
         right: 0,
-        height: 'var(--app-height, 100dvh)',
+        height: 'var(--vv-height, var(--app-height, 100dvh))',
         background: 'rgba(8, 6, 5, 0.72)',
         backdropFilter: 'blur(14px)',
         display: 'flex',
         justifyContent: 'center',
-        alignItems: 'center',
+        alignItems: isMobile ? 'flex-start' : 'center',
         zIndex: 1000,
-        padding: isMobile ? '14px' : '20px',
+        paddingTop: isMobile ? 'max(12px, calc(env(safe-area-inset-top, 0px) + 10px))' : '20px',
+        paddingBottom: isMobile ? '12px' : '20px',
+        paddingLeft: isMobile ? '14px' : '20px',
+        paddingRight: isMobile ? '14px' : '20px',
         boxSizing: 'border-box'
       }}
     >
       <div
         className="seamless-glass-scroll"
+        onFocusCapture={(e) => {
+          const el = e.target as HTMLElement | null;
+          if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return;
+          window.setTimeout(() => {
+            try {
+              el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            } catch {
+              el.scrollIntoView();
+            }
+          }, 140);
+        }}
         style={{
           background: isLight ? 'rgba(28, 24, 21, 0.96)' : 'rgba(22, 19, 17, 0.95)',
           backdropFilter: 'blur(28px)',
           border: uiPillBorder,
           borderRadius: 24,
-          padding: isMobile ? '18px 16px' : '22px 24px',
+          padding: isMobile ? '18px 16px 26px' : '22px 24px',
           width: isMobile ? '100%' : '420px',
-          maxHeight: '86vh',
+          maxHeight: isMobile
+            ? 'calc(var(--vv-height, var(--app-height, 100dvh)) - env(safe-area-inset-top, 0px) - 24px)'
+            : '86vh',
           overflowY: 'auto',
+          WebkitOverflowScrolling: 'touch',
           color: '#f5f0e8',
           boxShadow: '0 28px 64px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(255, 248, 240, 0.14)',
           display: 'flex',
@@ -913,7 +930,7 @@ function AddBookModalInner({
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: isEditMode ? '1fr 1.1fr 1.2fr' : '1fr 1fr',
+                gridTemplateColumns: isEditMode ? '0.72fr 1.32fr 1.25fr' : '0.85fr 1.15fr',
                 gap: 8
               }}
             >

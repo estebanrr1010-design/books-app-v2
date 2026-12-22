@@ -116,7 +116,7 @@ function formatChronometerDigits(totalSec: number): string {
   return `${mm}:${ss}`;
 }
 
-const APP_BUILD_VERSION = 'v2.10.1';
+const APP_BUILD_VERSION = 'v2.10.2';
 
 function detectIsIOSDevice(): boolean {
   if (typeof window === 'undefined') return false;
@@ -838,6 +838,7 @@ function MainShelfApp() {
 
   // Settings & Audio States
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isGraphicsExpanded, setIsGraphicsExpanded] = useState(false);
   const [settingsPopup, setSettingsPopup] = useState<'notifications' | 'data-update' | null>(null);
   const [bgMusicEnabled, setBgMusicEnabled] = useState(true);
   const [bgMusicVolume, setBgMusicVolume] = useState(0.55);
@@ -1067,9 +1068,75 @@ function MainShelfApp() {
       }
     }
 
+    const isTextEditableElement = (el: Element | null): el is HTMLElement => {
+      if (!el) return false;
+      const tag = el.tagName;
+      if (tag === 'TEXTAREA') return true;
+      if (tag === 'INPUT') {
+        const type = ((el as HTMLInputElement).type || 'text').toLowerCase();
+        return (
+          type !== 'range' &&
+          type !== 'file' &&
+          type !== 'checkbox' &&
+          type !== 'radio' &&
+          type !== 'button' &&
+          type !== 'submit'
+        );
+      }
+      return (el as HTMLElement).isContentEditable === true;
+    };
+
+    const scrollActiveFieldAboveKeyboard = () => {
+      const activeEl = document.activeElement;
+      if (!isTextEditableElement(activeEl)) return;
+      try {
+        activeEl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+      } catch {
+        activeEl.scrollIntoView();
+      }
+    };
+
+    // Updates live visualViewport / virtual-keyboard CSS metrics (--kb-inset, --vv-top, --vv-height)
+    // WITHOUT ever shrinking --app-height or resizing the 3D WebGL <Canvas>!
+    const syncKeyboardViewportOverlay = () => {
+      const vv = window.visualViewport;
+      const fullH =
+        Number.parseInt(
+          document.documentElement.style.getPropertyValue('--app-height') || '0',
+          10
+        ) ||
+        computeExactViewportHeight() ||
+        window.innerHeight ||
+        800;
+
+      const editingNow = isTextEditableElement(document.activeElement);
+      if (vv) {
+        const vvTop = Math.max(0, Math.round(vv.offsetTop || 0));
+        const vvHeight = Math.max(180, Math.round(vv.height || fullH));
+        const rawKb = Math.max(0, Math.round(fullH - (vv.height + (vv.offsetTop || 0))));
+        const kbInset = rawKb > 95 || (editingNow && rawKb > 45) ? rawKb : 0;
+
+        document.documentElement.style.setProperty('--kb-inset', `${kbInset}px`);
+        document.documentElement.style.setProperty('--vv-top', `${kbInset > 0 ? vvTop : 0}px`);
+        document.documentElement.style.setProperty(
+          '--vv-height',
+          `${kbInset > 0 ? vvHeight : fullH}px`
+        );
+        if (kbInset > 0 && editingNow) {
+          scrollActiveFieldAboveKeyboard();
+        }
+      } else {
+        document.documentElement.style.setProperty('--kb-inset', '0px');
+        document.documentElement.style.setProperty('--vv-top', '0px');
+        document.documentElement.style.setProperty('--vv-height', `${fullH}px`);
+      }
+    };
+
     const syncViewportMetrics = () => {
-      const activeTag = document.activeElement?.tagName;
-      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
+      if (isTextEditableElement(document.activeElement)) {
+        syncKeyboardViewportOverlay();
+        return;
+      }
 
       const iosStandalone = detectIsIOSStandalone();
       const iosDevice = detectIsIOSDevice();
@@ -1124,6 +1191,7 @@ function MainShelfApp() {
       if (window.scrollY !== 0 || window.scrollX !== 0) {
         window.scrollTo(0, 0);
       }
+      syncKeyboardViewportOverlay();
     };
 
     syncViewportMetrics();
@@ -1144,7 +1212,41 @@ function MainShelfApp() {
       window.setTimeout(syncViewportMetrics, 350);
     };
     const onScrollGuard = () => {
+      if (isTextEditableElement(document.activeElement)) {
+        syncKeyboardViewportOverlay();
+        return;
+      }
       if (window.scrollY !== 0 || window.scrollX !== 0) window.scrollTo(0, 0);
+    };
+
+    let focusTimerA = 0;
+    let focusTimerB = 0;
+    const onFocusIn = (e: FocusEvent) => {
+      if (isTextEditableElement(e.target as Element | null)) {
+        syncKeyboardViewportOverlay();
+        window.clearTimeout(focusTimerA);
+        window.clearTimeout(focusTimerB);
+        focusTimerA = window.setTimeout(() => {
+          syncKeyboardViewportOverlay();
+          scrollActiveFieldAboveKeyboard();
+        }, 120);
+        focusTimerB = window.setTimeout(() => {
+          syncKeyboardViewportOverlay();
+          scrollActiveFieldAboveKeyboard();
+        }, 340);
+      }
+    };
+    const onFocusOut = () => {
+      window.clearTimeout(focusTimerA);
+      window.clearTimeout(focusTimerB);
+      focusTimerA = window.setTimeout(() => {
+        if (!isTextEditableElement(document.activeElement)) {
+          document.documentElement.style.setProperty('--kb-inset', '0px');
+          document.documentElement.style.setProperty('--vv-top', '0px');
+          if (window.scrollY !== 0 || window.scrollX !== 0) window.scrollTo(0, 0);
+          syncViewportMetrics();
+        }
+      }, 90);
     };
 
     window.addEventListener('resize', syncViewportMetrics);
@@ -1152,18 +1254,22 @@ function MainShelfApp() {
     window.visualViewport?.addEventListener('scroll', syncViewportMetrics);
     window.addEventListener('orientationchange', onOrientation);
     window.addEventListener('pageshow', syncViewportMetrics);
-    window.addEventListener('focusout', syncViewportMetrics);
+    document.addEventListener('focusin', onFocusIn);
+    window.addEventListener('focusout', onFocusOut);
     window.addEventListener('scroll', onScrollGuard, { passive: true });
     return () => {
       ro?.disconnect();
       window.clearTimeout(t1);
       window.clearTimeout(t2);
+      window.clearTimeout(focusTimerA);
+      window.clearTimeout(focusTimerB);
       window.removeEventListener('resize', syncViewportMetrics);
       window.visualViewport?.removeEventListener('resize', syncViewportMetrics);
       window.visualViewport?.removeEventListener('scroll', syncViewportMetrics);
       window.removeEventListener('orientationchange', onOrientation);
       window.removeEventListener('pageshow', syncViewportMetrics);
-      window.removeEventListener('focusout', syncViewportMetrics);
+      document.removeEventListener('focusin', onFocusIn);
+      window.removeEventListener('focusout', onFocusOut);
       window.removeEventListener('scroll', onScrollGuard);
     };
   }, []);
@@ -2241,6 +2347,15 @@ function MainShelfApp() {
           cursor: pointer;
           border: 2px solid rgba(0, 0, 0, 0.2);
         }
+        @media (max-width: 680px) {
+          input[type="text"],
+          input[type="number"],
+          input[type="search"],
+          textarea,
+          select {
+            font-size: 16px !important;
+          }
+        }
       `}</style>
 
       {/* Initial Splash Screen */}
@@ -2409,7 +2524,7 @@ function MainShelfApp() {
                 top: 48,
                 left: 0,
                 width: isMobile ? Math.min(windowWidth - 28, 320) : 340,
-                maxHeight: 400,
+                maxHeight: 'min(400px, calc(var(--vv-height, 100dvh) - 86px))',
                 display: 'flex',
                 flexDirection: 'column',
                 background: 'rgba(22, 19, 17, 0.96)',
@@ -6000,7 +6115,10 @@ function MainShelfApp() {
                   </span>
                 </div>
                 <button
-                  onClick={() => setIsSettingsOpen(false)}
+                  onClick={() => {
+                    setIsSettingsOpen(false);
+                    setIsGraphicsExpanded(false);
+                  }}
                   style={{
                     background: 'transparent',
                     border: 'none',
@@ -6097,73 +6215,121 @@ function MainShelfApp() {
                 </button>
               </div>
 
-              {/* Adaptive Device Graphics Selector (Auto by default + Manual override) */}
+              {/* Expandable Adaptive Device Graphics Button */}
               <div
                 style={{
                   background: 'rgba(255, 248, 240, 0.04)',
                   border: '1px solid rgba(255, 248, 240, 0.10)',
                   borderRadius: 12,
-                  padding: '9px 11px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 7
+                  overflow: 'hidden'
                 }}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <button
+                  onClick={() => {
+                    audioManager.playButtonHum();
+                    setIsGraphicsExpanded((prev) => !prev);
+                  }}
+                  style={{
+                    width: '100%',
+                    background: 'transparent',
+                    border: 'none',
+                    padding: '10px 12px',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    color: '#f5f0e8',
+                    cursor: 'pointer',
+                    textAlign: 'left'
+                  }}
+                >
                   <span style={{ fontSize: 12, fontWeight: 600 }}>⚡ Graphics</span>
-                  <span style={{ fontSize: 10.5, color: '#a39a90', fontWeight: 600 }}>
-                    {graphicsPref === 'auto'
-                      ? `Auto (${effectiveQualityTier === 'high' ? 'High' : effectiveQualityTier === 'balanced' ? 'Med' : 'Fast'})`
-                      : effectiveQualityTier === 'high'
-                      ? 'High'
-                      : effectiveQualityTier === 'balanced'
-                      ? 'Balanced'
-                      : 'Fast'}
-                  </span>
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 5 }}>
-                  {(
-                    [
-                      { id: 'auto', label: 'Auto' },
-                      { id: 'low', label: 'Fast' },
-                      { id: 'balanced', label: 'Med' },
-                      { id: 'high', label: 'High' }
-                    ] as Array<{ id: GraphicsPreference; label: string }>
-                  ).map((opt) => {
-                    const active = graphicsPref === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        onClick={() => {
-                          audioManager.playButtonHum();
-                          setGraphicsPref(opt.id);
-                          saveGraphicsPreference(opt.id);
-                          if (opt.id === 'auto') {
-                            const detected = detectHardwareQualityTier();
-                            setAutoQualityTier(detected);
-                            setGlobalActiveQualityTier(detected);
-                          } else {
-                            setGlobalActiveQualityTier(opt.id);
-                          }
-                        }}
-                        style={{
-                          padding: '4.5px 0',
-                          borderRadius: 8,
-                          border: active
-                            ? '1px solid rgba(132, 169, 140, 0.52)'
-                            : '1px solid rgba(255, 248, 240, 0.14)',
-                          background: active ? 'rgba(132, 169, 140, 0.25)' : 'transparent',
-                          color: active ? '#dcf0e0' : '#a39a90',
-                          fontSize: 10.5,
-                          fontWeight: 600,
-                          cursor: 'pointer'
-                        }}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 600,
+                        padding: '1px 7px',
+                        borderRadius: 999,
+                        background: 'rgba(255, 248, 240, 0.08)',
+                        border: '1px solid rgba(255, 248, 240, 0.12)',
+                        color: '#cfc6ba'
+                      }}
+                    >
+                      {graphicsPref === 'auto'
+                        ? `Auto (${effectiveQualityTier === 'high' ? 'High' : effectiveQualityTier === 'balanced' ? 'Med' : 'Fast'})`
+                        : effectiveQualityTier === 'high'
+                        ? 'High'
+                        : effectiveQualityTier === 'balanced'
+                        ? 'Med'
+                        : 'Fast'}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 14,
+                        color: '#a39a90',
+                        lineHeight: 1,
+                        display: 'inline-block',
+                        transform: isGraphicsExpanded ? 'rotate(90deg)' : 'rotate(0deg)',
+                        transition: 'transform 0.18s ease'
+                      }}
+                    >
+                      ›
+                    </span>
+                  </div>
+                </button>
+
+                {isGraphicsExpanded && (
+                  <div
+                    style={{
+                      padding: '0 11px 10px',
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(4, 1fr)',
+                      gap: 5
+                    }}
+                  >
+                    {(
+                      [
+                        { id: 'auto', label: 'Auto' },
+                        { id: 'low', label: 'Fast' },
+                        { id: 'balanced', label: 'Med' },
+                        { id: 'high', label: 'High' }
+                      ] as Array<{ id: GraphicsPreference; label: string }>
+                    ).map((opt) => {
+                      const active = graphicsPref === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          onClick={() => {
+                            audioManager.playButtonHum();
+                            setGraphicsPref(opt.id);
+                            saveGraphicsPreference(opt.id);
+                            if (opt.id === 'auto') {
+                              const detected = detectHardwareQualityTier();
+                              setAutoQualityTier(detected);
+                              setGlobalActiveQualityTier(detected);
+                            } else {
+                              setGlobalActiveQualityTier(opt.id);
+                            }
+                          }}
+                          style={{
+                            padding: '5px 0',
+                            borderRadius: 8,
+                            border: active
+                              ? '1px solid rgba(132, 169, 140, 0.52)'
+                              : '1px solid rgba(255, 248, 240, 0.14)',
+                            background: active ? 'rgba(132, 169, 140, 0.25)' : 'transparent',
+                            color: active ? '#dcf0e0' : '#a39a90',
+                            fontSize: 10.5,
+                            fontWeight: 600,
+                            cursor: 'pointer'
+                          }}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               <div
@@ -6338,6 +6504,7 @@ function MainShelfApp() {
             onClick={() => {
               audioManager.playButtonHum();
               setSettingsPopup(null);
+              if (isSettingsOpen) setIsGraphicsExpanded(false);
               setIsSettingsOpen(!isSettingsOpen);
             }}
             title="Settings"

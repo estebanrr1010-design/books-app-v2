@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useMemo } from 'react';
+import React, { useRef, useEffect, useLayoutEffect, useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { SavedBook } from '../db';
@@ -1317,17 +1317,19 @@ export const ArchitecturalBookcase = React.memo(function ArchitecturalBookcase({
   const woodMaterial = useMemo(() => {
     if (useClearcoat) {
       return new THREE.MeshPhysicalMaterial({
+        color: DARK_WOOD_TINT.clone(),
         map: assets.woodMap,
         bumpMap: assets.woodBump,
         bumpScale: 0.028,
         roughnessMap: assets.woodRoughness,
-        roughness: 0.42,
+        roughness: 0.39,
         metalness: 0.02,
         clearcoat: 0.16,
         clearcoatRoughness: 0.44
       });
     }
     return new THREE.MeshStandardMaterial({
+      color: DARK_WOOD_TINT.clone(),
       map: assets.woodMap,
       bumpMap: assets.woodBump,
       bumpScale: 0.026,
@@ -1340,17 +1342,19 @@ export const ArchitecturalBookcase = React.memo(function ArchitecturalBookcase({
   const sideWoodMaterial = useMemo(() => {
     if (useClearcoat) {
       return new THREE.MeshPhysicalMaterial({
+        color: DARK_WOOD_TINT.clone(),
         map: assets.sideWoodMap,
         bumpMap: assets.sideWoodBump,
         bumpScale: 0.028,
         roughnessMap: assets.sideWoodRoughness,
-        roughness: 0.44,
+        roughness: 0.41,
         metalness: 0.02,
         clearcoat: 0.15,
         clearcoatRoughness: 0.45
       });
     }
     return new THREE.MeshStandardMaterial({
+      color: DARK_WOOD_TINT.clone(),
       map: assets.sideWoodMap,
       bumpMap: assets.sideWoodBump,
       bumpScale: 0.026,
@@ -1362,6 +1366,7 @@ export const ArchitecturalBookcase = React.memo(function ArchitecturalBookcase({
 
   const backMaterial = useMemo(() => {
     return new THREE.MeshStandardMaterial({
+      color: DARK_BACK_TINT.clone(),
       map: assets.backMap,
       bumpMap: assets.backBump,
       bumpScale: 0.030,
@@ -1373,6 +1378,7 @@ export const ArchitecturalBookcase = React.memo(function ArchitecturalBookcase({
   const trimMaterial = useMemo(() => {
     if (useClearcoat) {
       return new THREE.MeshPhysicalMaterial({
+        color: DARK_TRIM_ACCENT.clone(),
         map: assets.woodMap,
         bumpMap: assets.woodBump,
         bumpScale: 0.018,
@@ -1383,6 +1389,7 @@ export const ArchitecturalBookcase = React.memo(function ArchitecturalBookcase({
       });
     }
     return new THREE.MeshStandardMaterial({
+      color: DARK_TRIM_ACCENT.clone(),
       map: assets.woodMap,
       bumpMap: assets.woodBump,
       bumpScale: 0.018,
@@ -1430,7 +1437,22 @@ export const ArchitecturalBookcase = React.memo(function ArchitecturalBookcase({
   const floorMatRef = useRef(floorMaterial);
   const plinthShadowMatRef = useRef(plinthShadowMaterial);
 
-  useEffect(() => {
+  const lastAppliedThemeRef = useRef(-1);
+
+  const syncWoodThemeColors = (p: number) => {
+    lastAppliedThemeRef.current = p;
+    woodMatRef.current.color.lerpColors(DARK_WOOD_TINT, LIGHT_WOOD_TINT, p);
+    woodMatRef.current.roughness = THREE.MathUtils.lerp(0.39, 0.46, p);
+    sideWoodMatRef.current.color.lerpColors(DARK_WOOD_TINT, LIGHT_WOOD_TINT, p);
+    sideWoodMatRef.current.roughness = THREE.MathUtils.lerp(0.41, 0.48, p);
+    backMatRef.current.color.lerpColors(DARK_BACK_TINT, LIGHT_BACK_TINT, p);
+    trimMatRef.current.color.lerpColors(DARK_TRIM_ACCENT, LIGHT_TRIM_ACCENT, p);
+    bayAoMatRef.current.opacity = THREE.MathUtils.lerp(0.74, 0.44, p);
+    floorMatRef.current.color.lerpColors(DARK_FLOOR_TINT, LIGHT_FLOOR_TINT, p);
+    plinthShadowMatRef.current.opacity = THREE.MathUtils.lerp(0.68, 0.34, p);
+  };
+
+  useLayoutEffect(() => {
     woodMatRef.current = woodMaterial;
     sideWoodMatRef.current = sideWoodMaterial;
     backMatRef.current = backMaterial;
@@ -1438,6 +1460,8 @@ export const ArchitecturalBookcase = React.memo(function ArchitecturalBookcase({
     bayAoMatRef.current = bayAoMaterial;
     floorMatRef.current = floorMaterial;
     plinthShadowMatRef.current = plinthShadowMaterial;
+    // Synchronously apply exact dark/light wood tint BEFORE the next WebGL frame renders whenever materials swap!
+    syncWoodThemeColors(themeProgressRef.current);
     return () => {
       woodMaterial.dispose();
       sideWoodMaterial.dispose();
@@ -1454,24 +1478,14 @@ export const ArchitecturalBookcase = React.memo(function ArchitecturalBookcase({
     trimMaterial,
     bayAoMaterial,
     floorMaterial,
-    plinthShadowMaterial
+    plinthShadowMaterial,
+    themeProgressRef
   ]);
-
-  const lastAppliedThemeRef = useRef(-1);
 
   useFrame(() => {
     const p = themeProgressRef.current;
     if (Math.abs(p - lastAppliedThemeRef.current) < 0.0005) return;
-    lastAppliedThemeRef.current = p;
-    woodMatRef.current.color.lerpColors(DARK_WOOD_TINT, LIGHT_WOOD_TINT, p);
-    woodMatRef.current.roughness = THREE.MathUtils.lerp(0.39, 0.46, p);
-    sideWoodMatRef.current.color.lerpColors(DARK_WOOD_TINT, LIGHT_WOOD_TINT, p);
-    sideWoodMatRef.current.roughness = THREE.MathUtils.lerp(0.41, 0.48, p);
-    backMatRef.current.color.lerpColors(DARK_BACK_TINT, LIGHT_BACK_TINT, p);
-    trimMatRef.current.color.lerpColors(DARK_TRIM_ACCENT, LIGHT_TRIM_ACCENT, p);
-    bayAoMatRef.current.opacity = THREE.MathUtils.lerp(0.74, 0.44, p);
-    floorMatRef.current.color.lerpColors(DARK_FLOOR_TINT, LIGHT_FLOOR_TINT, p);
-    plinthShadowMatRef.current.opacity = THREE.MathUtils.lerp(0.68, 0.34, p);
+    syncWoodThemeColors(p);
   });
 
   const topY = ((shelfCount - 1) / 2) * SHELF_HEIGHT_GAP + 1.65;

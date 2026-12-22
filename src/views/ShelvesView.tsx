@@ -102,7 +102,9 @@ export function ShelvesView({
         overflowY: 'auto',
         overflowX: 'hidden',
         paddingTop: isMobile ? 'calc(env(safe-area-inset-top, 0px) + 68px)' : 84,
-        paddingBottom: isMobile ? 'calc(env(safe-area-inset-bottom, 16px) + 86px)' : 60,
+        paddingBottom: isMobile
+          ? 'calc(env(safe-area-inset-bottom, 16px) + var(--kb-inset, 0px) + 86px)'
+          : 60,
         paddingLeft: isMobile ? 14 : 36,
         paddingRight: isMobile ? 14 : 36,
         zIndex: 25,

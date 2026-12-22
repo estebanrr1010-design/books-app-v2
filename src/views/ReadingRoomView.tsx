@@ -358,7 +358,9 @@ export function ReadingRoomView({
         overflowY: 'auto',
         overflowX: 'hidden',
         paddingTop: isMobile ? 'calc(env(safe-area-inset-top, 0px) + 70px)' : 82,
-        paddingBottom: isMobile ? 'calc(env(safe-area-inset-bottom, 16px) + 88px)' : 56,
+        paddingBottom: isMobile
+          ? 'calc(env(safe-area-inset-bottom, 16px) + var(--kb-inset, 0px) + 88px)'
+          : 56,
         paddingLeft: isMobile ? 14 : 36,
         paddingRight: isMobile ? 14 : 36,
         zIndex: 25,

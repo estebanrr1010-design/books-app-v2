@@ -454,13 +454,26 @@ export function OpenBookStudio({
         position: 'absolute',
         left: isMobile ? 12 : 'auto',
         right: isMobile ? 12 : 28,
-        top: isMobile ? 'auto' : '50%',
-        bottom: isMobile
-          ? 'calc(env(safe-area-inset-bottom, 12px) + var(--vv-bottom-offset, 0px) + 12px)'
-          : 'auto',
+        top:
+          isMobile && viewState === 'compose'
+            ? 'calc(var(--vv-top, 0px) + max(12px, env(safe-area-inset-top, 0px) + 10px))'
+            : isMobile
+            ? 'auto'
+            : '50%',
+        bottom:
+          isMobile && viewState === 'compose'
+            ? 'auto'
+            : isMobile
+            ? 'calc(env(safe-area-inset-bottom, 12px) + var(--vv-bottom-offset, 0px) + var(--kb-inset, 0px) + 12px)'
+            : 'auto',
         transform: isMobile ? 'none' : 'translateY(-50%)',
         width: isMobile ? 'calc(100vw - 24px)' : 374,
-        maxHeight: isMobile ? '44vh' : '78vh',
+        maxHeight:
+          isMobile && viewState === 'compose'
+            ? 'calc(var(--vv-height, 100dvh) - env(safe-area-inset-top, 0px) - 24px)'
+            : isMobile
+            ? '44vh'
+            : '78vh',
         display: 'flex',
         flexDirection: 'column',
         background: isLight ? 'rgba(28, 24, 21, 0.94)' : 'rgba(22, 19, 17, 0.93)',
@@ -895,19 +908,20 @@ export function OpenBookStudio({
             </div>
 
             <textarea
-              rows={isMobile ? 5 : 8}
+              rows={isMobile ? 4 : 8}
               placeholder="Favorite quote or page text…"
               value={draftText}
               onChange={(e) => setDraftText(e.target.value)}
               style={{
                 width: '100%',
-                padding: '12px 14px',
+                boxSizing: 'border-box',
+                padding: '11px 13px',
                 background: '#f8f2e4',
                 color: '#1e1813',
                 border: '1px solid rgba(168, 145, 110, 0.4)',
                 borderRadius: 12,
-                fontSize: 14,
-                lineHeight: 1.6,
+                fontSize: 15,
+                lineHeight: 1.55,
                 resize: 'vertical',
                 outline: 'none'
               }}
